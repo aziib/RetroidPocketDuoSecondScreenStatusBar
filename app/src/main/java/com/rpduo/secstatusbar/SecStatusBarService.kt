@@ -20,9 +20,11 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -57,7 +59,8 @@ import kotlin.math.roundToInt
 class SecStatusBarService : Service(), SecNotificationListener.Listener {
 
     companion object {
-        private const val CHANNEL_ID = "rpduo_sec_statusbar"
+        private const val CHANNEL_ID = "rpduo_sec_statusbar_min"
+        private const val OLD_CHANNEL_ID = "rpduo_sec_statusbar"
         private const val NOTIF_ID = 1002
         private const val TARGET_DISPLAY_ID = 2
         private const val BAR_HEIGHT_DP = 24f // 48px @ 320dpi (matches NavigationBar2)
@@ -102,12 +105,14 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     private var shadeHeaderBatteryText: TextView? = null
     private var shadeRootDot: View? = null
 
-    // Quick Settings + Media Player + Sliders
+    // Quick Settings + Media Player + Brightness & Volume Sliders
     private var qsCardContainer: LinearLayout? = null
     private var qsCarousel: PagedQsCarousel? = null
     private var mediaPlayerCard: NativeMediaPlayerCard? = null
-    private var bottomBrightnessSlider: PillBrightnessSlider? = null
     private var topBrightnessSlider: PillBrightnessSlider? = null
+    private var bottomBrightnessSlider: PillBrightnessSlider? = null
+    private var topVolumeSlider: PillBrightnessSlider? = null
+    private var bottomVolumeSlider: PillBrightnessSlider? = null
     private val tilesById = LinkedHashMap<String, CircledQsTileView>()
 
     // Notifications column
@@ -233,6 +238,10 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
 
     private fun buildForegroundNotification(): Notification {
         val nm = getSystemService(NotificationManager::class.java)
+        try {
+            nm.deleteNotificationChannel(OLD_CHANNEL_ID)
+        } catch (_: Throwable) {
+        }
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(
@@ -284,7 +293,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         val mode = display2.mode
         secDisplayWidth = (realSize.x.takeIf { it > 0 } ?: mode.physicalWidth).coerceAtLeast(640)
         secDisplayHeight = (realSize.y.takeIf { it > 0 } ?: mode.physicalHeight).coerceAtLeast(480)
-        panelHeightPx = (secDisplayHeight * 0.93f).roundToInt()
+        panelHeightPx = (secDisplayHeight * 0.94f).roundToInt()
         secContext = ctx
         secWm = wm
         palette = ThemePalette.resolve(ctx)
@@ -313,6 +322,8 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         mediaPlayerCard?.applyPalette(palette)
         bottomBrightnessSlider?.applyPalette(palette)
         topBrightnessSlider?.applyPalette(palette)
+        topVolumeSlider?.applyPalette(palette)
+        bottomVolumeSlider?.applyPalette(palette)
         onNotificationsChanged(SecNotificationListener.latestItems)
     }
 
@@ -676,7 +687,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             }
         }
 
-        // LEFT COLUMN (47.5% width): Quick Settings Paged Circles + Pill Brightness Sliders
+        // LEFT COLUMN (47.5% width): Quick Settings Paged Circles + Dual Brightness + Dual Volume Sliders
         val leftCol = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.475f).apply {
@@ -706,7 +717,90 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         qsCard.addView(carousel)
         leftCol.addView(qsCard)
 
-        // Native Android 16 Media Player Card right below the circled QS icons on the left side
+        // Spacer gently balances sliders below Quick Settings
+        leftCol.addView(View(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
+        })
+
+        // Two Android 16 capsule brightness sliders (Top Screen above Bottom Screen)
+        val sliderH = ShadeUi.dp(ctx, 34f)
+        val topSlider = PillBrightnessSlider(
+            ctx,
+            label = "Top Screen",
+            palette = palette,
+            iconRes = R.drawable.ic_brightness,
+            minValue = 0.02f
+        ) { frac ->
+            RootShell.setPanelBacklight(0, frac, this)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, sliderH).apply {
+                topMargin = ShadeUi.dp(ctx, 6f)
+            }
+        }
+        topBrightnessSlider = topSlider
+        leftCol.addView(topSlider)
+
+        val bottomSlider = PillBrightnessSlider(
+            ctx,
+            label = "Bottom Screen",
+            palette = palette,
+            iconRes = R.drawable.ic_brightness,
+            minValue = 0.02f
+        ) { frac ->
+            applyDisplay2WindowBrightness(frac)
+            RootShell.setPanelBacklight(1, frac, this)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, sliderH).apply {
+                topMargin = ShadeUi.dp(ctx, 6f)
+            }
+        }
+        bottomBrightnessSlider = bottomSlider
+        leftCol.addView(bottomSlider)
+
+        // Two Android 16 capsule volume sliders below brightness (Top Volume above Bottom Volume)
+        val topVolSlider = PillBrightnessSlider(
+            ctx,
+            label = "Top Volume",
+            palette = palette,
+            iconRes = R.drawable.ic_volume_on,
+            zeroIconRes = R.drawable.ic_volume_off,
+            minValue = 0f
+        ) { frac ->
+            setTopScreenVolume(frac)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, sliderH).apply {
+                topMargin = ShadeUi.dp(ctx, 9f)
+            }
+        }
+        topVolumeSlider = topVolSlider
+        leftCol.addView(topVolSlider)
+
+        val bottomVolSlider = PillBrightnessSlider(
+            ctx,
+            label = "Bottom Volume",
+            palette = palette,
+            iconRes = R.drawable.ic_volume_on,
+            zeroIconRes = R.drawable.ic_volume_off,
+            minValue = 0f
+        ) { frac ->
+            setBottomScreenVolume(frac)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, sliderH).apply {
+                topMargin = ShadeUi.dp(ctx, 6f)
+            }
+        }
+        bottomVolumeSlider = bottomVolSlider
+        leftCol.addView(bottomVolSlider)
+
+        splitBody.addView(leftCol)
+
+        // RIGHT COLUMN (52.5% width): Upper Media Player Card (auto-hidden when idle) + Native Notifications
+        val rightCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.525f)
+        }
+
+        // Media Player Card on UPPER RIGHT above Notifications — hides automatically when no music plays
         val mediaCard = NativeMediaPlayerCard(
             context = ctx,
             palette = palette,
@@ -728,52 +822,11 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 ShadeUi.dp(ctx, 88f)
             ).apply {
-                topMargin = ShadeUi.dp(ctx, 7f)
+                bottomMargin = ShadeUi.dp(ctx, 8f)
             }
         }
         mediaPlayerCard = mediaCard
-        leftCol.addView(mediaCard)
-
-        // Spacer pushes brightness pills cleanly to bottom of left column
-        leftCol.addView(View(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
-        })
-
-        // Two Android 16 thick capsule brightness sliders (Top Screen above Bottom Screen)
-        val topSlider = PillBrightnessSlider(ctx, "Top Screen", palette) { frac ->
-            RootShell.setPanelBacklight(0, frac, this)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                ShadeUi.dp(ctx, 32f)
-            ).apply {
-                topMargin = ShadeUi.dp(ctx, 6f)
-            }
-        }
-        topBrightnessSlider = topSlider
-        leftCol.addView(topSlider)
-
-        val bottomSlider = PillBrightnessSlider(ctx, "Bottom Screen", palette) { frac ->
-            applyDisplay2WindowBrightness(frac)
-            RootShell.setPanelBacklight(1, frac, this)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                ShadeUi.dp(ctx, 32f)
-            ).apply {
-                topMargin = ShadeUi.dp(ctx, 6f)
-            }
-        }
-        bottomBrightnessSlider = bottomSlider
-        leftCol.addView(bottomSlider)
-
-        splitBody.addView(leftCol)
-
-        // RIGHT COLUMN (52.5% width): Native Android 16 Notifications Panel
-        val rightCol = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.525f)
-        }
+        rightCol.addView(mediaCard)
 
         val notifHeader = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1042,32 +1095,48 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         val list = listOf(
             // === PAGE 1 (8 Circled Icons) ===
             CircledQsTileView(ctx, "wifi", R.drawable.ic_wifi, "Wi-Fi", "On", stateWifi, palette) { t ->
-                if (stateRootConnected) {
-                    stateWifi = !stateWifi
-                    RootShell.toggleWifi(stateWifi)
-                    t.updateState(
-                        isActive = stateWifi,
-                        newSubtitle = if (stateWifi) "On" else "Off",
-                        newIconRes = if (stateWifi) R.drawable.ic_wifi else R.drawable.ic_wifi_off
-                    )
-                } else {
-                    animateShadeTo(open = false, velocityY = 0f)
-                    val panelIntent = Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
-                    if (panelIntent.resolveActivity(packageManager) != null) {
-                        launchActivityOnDisplay(panelIntent, TARGET_DISPLAY_ID)
-                    } else {
-                        launchActivityOnDisplay(Intent(Settings.ACTION_WIFI_SETTINGS), TARGET_DISPLAY_ID)
+                val nextWifi = !stateWifi
+                stateWifi = nextWifi
+                t.updateState(
+                    isActive = nextWifi,
+                    newSubtitle = if (nextWifi) "On" else "Off",
+                    newIconRes = if (nextWifi) R.drawable.ic_wifi else R.drawable.ic_wifi_off
+                )
+                RootShell.sendBridgeCommandAsync("WIFI ${if (nextWifi) "enable" else "disable"}") { res ->
+                    if (res.isFailure) {
+                        // Legacy non-root fallback attempt
+                        var ok = false
+                        try {
+                            @Suppress("DEPRECATION")
+                            ok = applicationContext.getSystemService(WifiManager::class.java)
+                                ?.setWifiEnabled(nextWifi) == true
+                        } catch (_: Throwable) {
+                        }
+                        if (!ok) {
+                            showToast("Run rpduo_sec_statusbar.sh as Root in Handheld Settings for 1-tap Wi-Fi")
+                        }
                     }
+                    mainHandler.postDelayed({ syncHardwareStatesAsync() }, 650L)
                 }
             },
             CircledQsTileView(ctx, "bt", R.drawable.ic_bluetooth, "Bluetooth", "Off", stateBt, palette) { t ->
-                if (stateRootConnected) {
-                    stateBt = !stateBt
-                    RootShell.toggleBluetooth(stateBt)
-                    t.updateState(isActive = stateBt, newSubtitle = if (stateBt) "On" else "Off")
-                } else {
-                    animateShadeTo(open = false, velocityY = 0f)
-                    launchActivityOnDisplay(Intent(Settings.ACTION_BLUETOOTH_SETTINGS), TARGET_DISPLAY_ID)
+                val nextBt = !stateBt
+                stateBt = nextBt
+                t.updateState(isActive = nextBt, newSubtitle = if (nextBt) "On" else "Off")
+                RootShell.sendBridgeCommandAsync("BT ${if (nextBt) "enable" else "disable"}") { res ->
+                    if (res.isFailure) {
+                        var ok = false
+                        try {
+                            val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+                            @Suppress("DEPRECATION", "MissingPermission")
+                            ok = if (nextBt) adapter?.enable() == true else adapter?.disable() == true
+                        } catch (_: Throwable) {
+                        }
+                        if (!ok) {
+                            showToast("Run rpduo_sec_statusbar.sh as Root in Handheld Settings for 1-tap Bluetooth")
+                        }
+                    }
+                    mainHandler.postDelayed({ syncHardwareStatesAsync() }, 650L)
                 }
             },
             CircledQsTileView(ctx, "refresh", R.drawable.ic_refresh, "Refresh", "120Hz", stateRefresh120, palette) { t ->
@@ -1256,6 +1325,48 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         else -> "High"
     }
 
+    private fun isHeadphonesOutputActive(): Boolean {
+        return try {
+            val am = getSystemService(AudioManager::class.java)
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
+                when (dev.type) {
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_USB_HEADSET,
+                    AudioDeviceInfo.TYPE_BLE_HEADSET -> true
+                    else -> false
+                }
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun setTopScreenVolume(normalized: Float) {
+        try {
+            val am = getSystemService(AudioManager::class.java)
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val idx = (normalized * maxVol).roundToInt().coerceIn(0, maxVol)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0)
+            stateSoundOn = idx > 0
+            tilesById["sound"]?.updateState(
+                isActive = stateSoundOn,
+                newSubtitle = if (stateSoundOn) "On" else "Muted",
+                newIconRes = if (stateSoundOn) R.drawable.ic_volume_on else R.drawable.ic_volume_off
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun setBottomScreenVolume(normalized: Float) {
+        val am = getSystemService(AudioManager::class.java)
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val level = (normalized * maxVol).roundToInt().coerceIn(0, maxVol)
+        val isHp = isHeadphonesOutputActive()
+        RootShell.setSecondaryVolume(this, level, maxVol, isHp)
+    }
+
     /**
      * Reads all hardware/sysfs/settings state on a background thread so opening
      * the shade never drops a single frame on Display 2's 120Hz panel.
@@ -1264,7 +1375,21 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         bgExecutor.execute {
             val bottomBright = RootShell.readPanelBacklight(1)
             val topBright = RootShell.readPanelBacklight(0)
-            val wifi = isWifiConnected()
+            val am = getSystemService(AudioManager::class.java)
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val topVol = try {
+                am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat()
+            } catch (_: Throwable) {
+                0.5f
+            }
+            val isHp = isHeadphonesOutputActive()
+            val bottomVol = RootShell.readSecondaryVolume(this, maxVol, isHp).toFloat() / maxVol.toFloat()
+
+            val wifi = try {
+                Settings.Global.getInt(contentResolver, Settings.Global.WIFI_ON, 1) != 0
+            } catch (_: Throwable) {
+                isWifiConnected()
+            }
             val bt = try {
                 getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
             } catch (_: Throwable) {
@@ -1345,6 +1470,8 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
 
                 bottomBright?.let { bottomBrightnessSlider?.setProgress(it) }
                 topBright?.let { topBrightnessSlider?.setProgress(it) }
+                topVolumeSlider?.setProgress(topVol)
+                bottomVolumeSlider?.setProgress(bottomVol)
 
                 tilesById["wifi"]?.updateState(
                     isActive = stateWifi,

@@ -161,8 +161,42 @@ object RootShell {
 
     fun setFocusLock(enabled: Boolean, context: Context? = null): Boolean {
         val v = if (enabled) 1 else 0
-        val ok = tryPutSystemInt(context, "screen_focus_lock", v)
+        val ok1 = tryPutSystemInt(context, "screen_focus_lock", v)
+        val ok2 = tryPutSystemInt(context, "enable_system_key_focus_lock", v)
         sendBridgeCommandAsync("FOCUSLOCK $v")
+        return ok1 || ok2
+    }
+
+    /**
+     * Reads Retroid Pocket Duo's native secondary display volume setting (0..maxVol).
+     * Uses headphone key when wired/BT/USB audio output is active.
+     */
+    fun readSecondaryVolume(context: Context, maxVol: Int, isHeadphones: Boolean): Int {
+        val primaryKey = if (isHeadphones) "secondary_screen_volume_level_for_headphones" else "secondary_screen_volume_level"
+        val v = try {
+            Settings.System.getInt(context.contentResolver, primaryKey, -1)
+        } catch (_: Throwable) {
+            -1
+        }
+        if (v >= 0) return v.coerceIn(0, maxVol)
+        return try {
+            Settings.System.getInt(context.contentResolver, "secondary_screen_volume_level", maxVol / 2)
+                .coerceIn(0, maxVol)
+        } catch (_: Throwable) {
+            maxVol / 2
+        }
+    }
+
+    /**
+     * Sets Retroid Pocket Duo's native secondary display volume (0..maxVol) via Settings.System
+     * and the root bridge so it updates immediately on speaker or headphones.
+     */
+    fun setSecondaryVolume(context: Context, level: Int, maxVol: Int, isHeadphones: Boolean): Boolean {
+        val clamped = level.coerceIn(0, maxVol)
+        val key = if (isHeadphones) "secondary_screen_volume_level_for_headphones" else "secondary_screen_volume_level"
+        val ok = tryPutSystemInt(context, key, clamped)
+        val cmd = if (isHeadphones) "VOL_SEC_HP $clamped" else "VOL_SEC $clamped"
+        sendBridgeCommandAsync(cmd)
         return ok
     }
 

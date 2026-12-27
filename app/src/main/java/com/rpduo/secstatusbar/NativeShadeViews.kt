@@ -92,13 +92,16 @@ internal object ShadeUi {
 }
 
 /**
- * Native Android 15/16 thick capsule brightness slider with sun icon, label,
- * percentage readout, smooth 1:1 touch dragging, and dynamic theme colors.
+ * Native Android 15/16 thick capsule slider (used for both Brightness and Volume)
+ * with Material icon, label, percentage readout, smooth 1:1 touch dragging, and dynamic theme colors.
  */
 class PillBrightnessSlider(
     context: Context,
     private val label: String,
     private var palette: ThemePalette,
+    private val iconRes: Int = R.drawable.ic_brightness,
+    private val zeroIconRes: Int? = null,
+    private val minValue: Float = 0.02f,
     private val onProgressChanged: (Float) -> Unit
 ) : View(context) {
 
@@ -115,9 +118,10 @@ class PillBrightnessSlider(
     private val clipPath = Path()
     private val boundsRect = RectF()
     private val fillRect = RectF()
-    private val sunDrawable: Drawable? = context.getDrawable(R.drawable.ic_brightness)?.mutate()
+    private val activeDrawable: Drawable? = context.getDrawable(iconRes)?.mutate()
+    private val mutedDrawable: Drawable? = zeroIconRes?.let { context.getDrawable(it)?.mutate() }
 
-    private var progress: Float = 0.5f // 0.02f..1.0f
+    private var progress: Float = 0.5f // minValue..1.0f
     private var lastDispatchMs = 0L
     private var isDragging = false
 
@@ -137,7 +141,7 @@ class PillBrightnessSlider(
 
     fun setProgress(value: Float, animate: Boolean = false) {
         if (isDragging) return
-        val target = value.coerceIn(0.02f, 1.0f)
+        val target = value.coerceIn(minValue, 1.0f)
         if (!animate) {
             progress = target
             invalidate()
@@ -155,7 +159,7 @@ class PillBrightnessSlider(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val desiredH = ShadeUi.dp(context, 32f)
+        val desiredH = ShadeUi.dp(context, 34f)
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = resolveSize(desiredH, heightMeasureSpec)
         setMeasuredDimension(w, h)
@@ -179,38 +183,48 @@ class PillBrightnessSlider(
         // Track background
         canvas.drawRoundRect(boundsRect, radius, radius, trackPaint)
 
-        // Active accent fill pill (ensure minimum circle width so icon stays inside nicely)
+        // Active accent fill pill (ensure minimum circle width so icon stays cleanly inside)
+        val span = (1f - minValue).coerceAtLeast(0.01f)
+        val norm = ((progress - minValue) / span).coerceIn(0f, 1f)
         val minFillW = h
-        val fillW = minFillW + (w - minFillW) * ((progress - 0.02f) / 0.98f).coerceIn(0f, 1f)
+        val fillW = minFillW + (w - minFillW) * norm
         fillRect.set(0f, 0f, fillW, h)
         canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
 
-        // Sun icon inside left end of filled capsule
-        val iconSize = ShadeUi.dp(context, 18f)
+        // Icon inside left end of filled capsule (switches to muted icon at 0 if provided)
+        val iconSize = ShadeUi.dp(context, 17f)
         val iconLeft = ((h - iconSize) / 2f).roundToInt()
         val iconTop = ((h - iconSize) / 2f).roundToInt()
-        sunDrawable?.let { d ->
+        val iconToDraw = if (progress <= 0.005f && mutedDrawable != null) mutedDrawable else activeDrawable
+        iconToDraw?.let { d ->
             d.setTint(palette.sliderIconOnFill)
             d.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
             d.draw(canvas)
         }
 
-        // Label text (switches contrast depending on fill coverage)
+        // Per-pixel dual-clip contrast for label & percentage (native Android 16 Material 3 look)
         val textX = h + ShadeUi.dpF(context, 2f)
         val textBaseline = h / 2f - (labelPaint.descent() + labelPaint.ascent()) / 2f
-        val labelMidX = textX + labelPaint.measureText(label) * 0.45f
-        labelPaint.color = if (fillW > labelMidX) palette.sliderIconOnFill else palette.sliderIconOnTrack
-        canvas.drawText(label, textX, textBaseline, labelPaint)
-
-        // Percentage readout on right
         val pctStr = "${(progress * 100f).roundToInt()}%"
         val pctX = w - ShadeUi.dpF(context, 12f)
-        pctPaint.color = if (fillW > w - ShadeUi.dpF(context, 34f)) {
-            palette.sliderIconOnFill
-        } else {
-            palette.textSecondary
-        }
+
+        // Left region (over active fill pill)
+        canvas.save()
+        canvas.clipRect(0f, 0f, fillW, h)
+        labelPaint.color = palette.sliderIconOnFill
+        pctPaint.color = palette.sliderIconOnFill
+        canvas.drawText(label, textX, textBaseline, labelPaint)
         canvas.drawText(pctStr, pctX, textBaseline, pctPaint)
+        canvas.restore()
+
+        // Right region (over inactive track)
+        canvas.save()
+        canvas.clipRect(fillW, 0f, w, h)
+        labelPaint.color = palette.sliderIconOnTrack
+        pctPaint.color = palette.textSecondary
+        canvas.drawText(label, textX, textBaseline, labelPaint)
+        canvas.drawText(pctStr, pctX, textBaseline, pctPaint)
+        canvas.restore()
 
         canvas.restore()
     }
@@ -244,7 +258,7 @@ class PillBrightnessSlider(
     private fun updateFromTouchX(x: Float, w: Float, h: Float, force: Boolean) {
         val usableW = (w - h).coerceAtLeast(1f)
         val frac = ((x - h * 0.5f) / usableW).coerceIn(0f, 1f)
-        val next = (0.02f + frac * 0.98f).coerceIn(0.02f, 1.0f)
+        val next = (minValue + frac * (1f - minValue)).coerceIn(minValue, 1.0f)
         if (abs(next - progress) > 0.002f || force) {
             progress = next
             invalidate()
@@ -437,13 +451,14 @@ class PagedQsCarousel(
                         interceptDownX = ev.x
                         interceptDownY = ev.y
                         snapAnimator?.cancel()
-                        return false
+                        // CRITICAL: Let HorizontalScrollView initialize mActivePointerId & mLastMotionX
+                        return super.onInterceptTouchEvent(ev)
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = abs(ev.x - interceptDownX)
                         val dy = abs(ev.y - interceptDownY)
-                        // Only steal gesture from tile buttons on a deliberate horizontal swipe
-                        if (dx > pagerTouchSlop * 1.35f && dx > dy * 1.2f) {
+                        // Intercept smoothly on deliberate horizontal swipe; keep vertical/short taps on tiles
+                        if (dx > pagerTouchSlop && dx > dy * 1.1f) {
                             return super.onInterceptTouchEvent(ev)
                         }
                         return false

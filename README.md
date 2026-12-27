@@ -50,8 +50,8 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 - **2-Page Swipeable Circled Quick Settings** — Swipe left/right across 16 Retroid & Android toggles with animated pill page indicators:
   - **Page 1:** Wi-Fi, Bluetooth, Refresh Rate (`120Hz`/`60Hz`), Fan Mode (`Off`/`Quiet`/`Smart`/`Sport`), Performance Mode (`Std`/`Perf`/`High`), Auto-Rotate, Do Not Disturb, Sound/Mute.
   - **Page 2:** Keep Screen On, Night Light, Battery Saver, Airplane Mode, Screen Focus Lock, Capture (Display 2 Screenshot), Top Bar (System Shade), Handheld Settings.
-- **Dedicated Media Player Card** — Displays album cover art (with subtle tinted cover backdrop), song title, artist name, and **Previous / Play-Pause / Next** controls right below the Quick Settings icons while keeping media playback cleanly out of your notifications list.
-- **Dual-Panel Pill Brightness Sliders** — Iconic Android 16 capsule sliders for independent **Bottom Screen** (`panel1-backlight`) and **Top Screen** (`panel0-backlight`) brightness control.
+- **Dedicated Upper-Right Media Player Card** — Positioned on the upper right above Notifications (matching Android 16's top screen shade), displaying album cover art with a subtle tinted backdrop, song title, artist name, and **Previous / Play-Pause / Next** controls. Automatically hides when nothing is playing so Notifications slide up to fill the right column.
+- **Dual-Panel Brightness & Dual-Screen Volume Sliders** — Iconic Android 16 capsule sliders stacked on the left column for independent **Top Screen** / **Bottom Screen** brightness and **Top Volume** (`STREAM_MUSIC`) / **Bottom Volume** (`secondary_screen_volume_level`).
 - **Rich Interactive Notifications** — Circular app icon badges, relative timestamps, expandable text, large thumbnails, Android 16 BAL-safe tap & action button launching, crimson left/right swipe-to-dismiss reveal, and inline **long-press (hold) options** (**Top Screen**, **App Info**, **Dismiss**, **Done**).
 - **Auto-Hiding Top Horizontal Bar** — Completely disappears when closed so launchers (like CocoonShell) and games remain 100% unobstructed; smoothly reveals only when pulling down from the top edge.
 - **120fps Velocity-Tracked Animations** — Hardware-layered 1:1 pull-down & pull-up tracking with Material 3 Emphasized Decelerate physics.
@@ -63,7 +63,7 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 
 ### 1. Download & Install the APK
 1. Download the latest signed APK from [**Releases**](https://github.com/aziib/RetroidPocketDuoSecondScreenStatusBar/releases/latest).
-2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v1.0.2.apk`).
+2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v1.0.3.apk`).
 
 ### 2. Recommended 1-Tap Setup (via Retroid Handheld Settings)
 Stock Retroid firmware does not ship a `su` binary, so this app integrates directly with Retroid's built-in **Run script as Root**:

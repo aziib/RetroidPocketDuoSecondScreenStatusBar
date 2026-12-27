@@ -189,10 +189,30 @@ case "$cmd" in
             *) echo "ERR BAD_PANEL" ;;
         esac
         ;;
+    VOL_SEC)
+        case "$arg1" in
+            ''|*[!0-9]*) echo "ERR BAD_VALUE" ;;
+            *)
+                settings put system secondary_screen_volume_level "$arg1" 2>/dev/null || true
+                echo "OK"
+                ;;
+        esac
+        ;;
+    VOL_SEC_HP)
+        case "$arg1" in
+            ''|*[!0-9]*) echo "ERR BAD_VALUE" ;;
+            *)
+                settings put system secondary_screen_volume_level_for_headphones "$arg1" 2>/dev/null || true
+                echo "OK"
+                ;;
+        esac
+        ;;
     WIFI)
         case "$arg1" in
             enable|disable)
-                svc wifi "$arg1" >/dev/null 2>&1 && echo "OK" || echo "ERR WIFI_FAILED"
+                svc wifi "$arg1" >/dev/null 2>&1 \
+                    || cmd wifi set-wifi-enabled "$( [ "$arg1" = "enable" ] && echo enabled || echo disabled )" >/dev/null 2>&1
+                echo "OK"
                 ;;
             *) echo "ERR BAD_ARG" ;;
         esac
@@ -200,7 +220,9 @@ case "$cmd" in
     BT)
         case "$arg1" in
             enable|disable)
-                svc bluetooth "$arg1" >/dev/null 2>&1 && echo "OK" || echo "ERR BT_FAILED"
+                svc bluetooth "$arg1" >/dev/null 2>&1 \
+                    || cmd bluetooth_manager "$arg1" >/dev/null 2>&1
+                echo "OK"
                 ;;
             *) echo "ERR BAD_ARG" ;;
         esac
@@ -219,7 +241,9 @@ case "$cmd" in
     FAN)
         case "$arg1" in
             0|1|4|5)
-                settings put system fan_mode "$arg1" 2>/dev/null && echo "OK" || echo "ERR FAN_FAILED"
+                settings put system fan_mode "$arg1" 2>/dev/null || true
+                am broadcast -a settings.notify.update.fan.ui.action >/dev/null 2>&1 || true
+                echo "OK"
                 ;;
             *) echo "ERR BAD_FAN" ;;
         esac
@@ -289,7 +313,9 @@ case "$cmd" in
     FOCUSLOCK)
         case "$arg1" in
             0|1)
-                settings put system screen_focus_lock "$arg1" 2>/dev/null && echo "OK" || echo "ERR FOCUS_FAILED"
+                settings put system screen_focus_lock "$arg1" 2>/dev/null || true
+                settings put system enable_system_key_focus_lock "$arg1" 2>/dev/null || true
+                echo "OK"
                 ;;
             *) echo "ERR BAD_ARG" ;;
         esac
@@ -329,8 +355,9 @@ start_bridge_daemon() {
     # Also clean up any previous nc listener on our port
     pkill -f "nc -L -s 127.0.0.1 -p ${BRIDGE_PORT}" 2>/dev/null || true
     write_bridge_handler
-    nohup nc -L -s 127.0.0.1 -p "$BRIDGE_PORT" /system/bin/sh "$BRIDGE_HANDLER" </dev/null >"$BRIDGE_LOG" 2>&1 &
+    setsid nohup nc -L -s 127.0.0.1 -p "$BRIDGE_PORT" /system/bin/sh "$BRIDGE_HANDLER" </dev/null >"$BRIDGE_LOG" 2>&1 &
     echo "$!" > "$BRIDGE_PID_FILE"
+    sleep 0.2
     log_msg "Started root bridge daemon on 127.0.0.1:${BRIDGE_PORT} (pid $!)"
 }
 
@@ -427,8 +454,9 @@ start_swipe_watcher_bg() {
     self_copy="${RUNTIME_DIR}/rpduo_sec_statusbar.sh"
     cp -f "$0" "$self_copy" 2>/dev/null || true
     chmod 755 "$self_copy" 2>/dev/null || true
-    nohup /system/bin/sh "$self_copy" watch-swipe </dev/null >"$WATCHER_LOG" 2>&1 &
+    setsid nohup /system/bin/sh "$self_copy" watch-swipe </dev/null >"$WATCHER_LOG" 2>&1 &
     echo "$!" > "$WATCHER_PID_FILE"
+    sleep 0.2
     log_msg "Started Display 2 swipe watcher in background (pid $!)"
 }
 
