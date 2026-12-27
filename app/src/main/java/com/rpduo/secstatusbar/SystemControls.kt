@@ -104,6 +104,14 @@ object SystemControls {
         return putOemSystemInt(context, "performance_mode", mode)
     }
 
+    /**
+     * L2/R2 trigger input mode on Retroid Pocket Duo:
+     * 0 = Analog, 1 = Digital, 2 = Both (Analog + Digital).
+     */
+    fun setTriggerMode(context: Context, mode: Int): Boolean {
+        return putOemSystemInt(context, "trigger_input_mode", mode.coerceIn(0, 2))
+    }
+
     fun setKeepScreenOn(context: Context, enabled: Boolean): Boolean {
         return putOemSystemInt(context, "keep_screen_on", if (enabled) 1 else 0)
     }

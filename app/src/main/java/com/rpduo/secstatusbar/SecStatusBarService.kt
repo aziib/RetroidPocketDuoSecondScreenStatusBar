@@ -176,6 +176,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     private var stateRefresh120 = true
     private var stateFanMode = 4
     private var statePerfMode = 0
+    private var stateTriggerMode = 0 // 0 = Analog, 1 = Digital, 2 = Both
     private var stateAutoRotate = true
     private var stateDnd = false
     private var stateSoundOn = true
@@ -1788,14 +1789,14 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     SystemControls.openHandheldSettings(this)
                 }
             },
-            CircledQsTileView(ctx, "rotate", R.drawable.ic_rotation, "Rotate", "Auto", stateAutoRotate, palette) { t ->
-                val next = !stateAutoRotate
-                if (SystemControls.setAutoRotate(this, next)) {
-                    stateAutoRotate = next
-                    t.updateState(isActive = stateAutoRotate, newSubtitle = if (stateAutoRotate) "Auto" else "Locked")
+            CircledQsTileView(ctx, "triggers", R.drawable.ic_triggers, "Triggers", triggerShortLabel(stateTriggerMode), stateTriggerMode != 0, palette) { t ->
+                val nextMode = (stateTriggerMode + 1) % 3
+                if (SystemControls.setTriggerMode(this, nextMode)) {
+                    stateTriggerMode = nextMode
+                    t.updateState(isActive = stateTriggerMode != 0, newSubtitle = triggerShortLabel(stateTriggerMode))
                 } else {
                     animateShadeTo(open = false, velocityY = 0f)
-                    launchActivityOnDisplay(Intent(Settings.ACTION_DISPLAY_SETTINGS), TARGET_DISPLAY_ID)
+                    SystemControls.openHandheldSettings(this)
                 }
             },
             CircledQsTileView(ctx, "dnd", R.drawable.ic_dnd, "DND", "Off", stateDnd, palette) { t ->
@@ -1881,6 +1882,16 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             CircledQsTileView(ctx, "shot", R.drawable.ic_screenshot, "Capture", "Select", false, palette) {
                 showScreenshotSelectorPopup()
             },
+            CircledQsTileView(ctx, "rotate", R.drawable.ic_rotation, "Rotate", "Auto", stateAutoRotate, palette) { t ->
+                val next = !stateAutoRotate
+                if (SystemControls.setAutoRotate(this, next)) {
+                    stateAutoRotate = next
+                    t.updateState(isActive = stateAutoRotate, newSubtitle = if (stateAutoRotate) "Auto" else "Locked")
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    launchActivityOnDisplay(Intent(Settings.ACTION_DISPLAY_SETTINGS), TARGET_DISPLAY_ID)
+                }
+            },
             CircledQsTileView(ctx, "handheld", R.drawable.ic_settings, "Handheld", "Settings", false, palette) {
                 animateShadeTo(open = false, velocityY = 0f)
                 SystemControls.openHandheldSettings(this)
@@ -1901,6 +1912,12 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         0 -> "Std"
         1 -> "Perf"
         else -> "High"
+    }
+
+    private fun triggerShortLabel(mode: Int): String = when (mode) {
+        0 -> "Analog"
+        1 -> "Digital"
+        else -> "Both"
     }
 
     private fun isHeadphonesOutputActive(): Boolean {
@@ -2001,6 +2018,11 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             } catch (_: Throwable) {
                 0
             }
+            val trigger = try {
+                Settings.System.getInt(contentResolver, "trigger_input_mode", 0)
+            } catch (_: Throwable) {
+                0
+            }
             val rot = try {
                 Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1) == 1
             } catch (_: Throwable) {
@@ -2048,6 +2070,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 stateRefresh120 = peakHz >= 90f
                 stateFanMode = fan
                 statePerfMode = perf
+                stateTriggerMode = trigger
                 stateAutoRotate = rot
                 stateDnd = dnd
                 stateSoundOn = soundOn
@@ -2074,6 +2097,10 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 )
                 tilesById["fan"]?.updateState(isActive = stateFanMode != 0, newSubtitle = fanShortLabel(stateFanMode))
                 tilesById["perf"]?.updateState(isActive = statePerfMode != 0, newSubtitle = perfShortLabel(statePerfMode))
+                tilesById["triggers"]?.updateState(
+                    isActive = stateTriggerMode != 0,
+                    newSubtitle = triggerShortLabel(stateTriggerMode)
+                )
                 tilesById["rotate"]?.updateState(
                     isActive = stateAutoRotate,
                     newSubtitle = if (stateAutoRotate) "Auto" else "Locked"

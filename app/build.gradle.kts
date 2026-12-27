@@ -20,8 +20,8 @@ android {
         applicationId = "com.rpduo.secstatusbar"
         minSdk = 31
         targetSdk = 36
-        versionCode = 9
-        versionName = "2.0.3"
+        versionCode = 10
+        versionName = "2.0.4"
     }
 
     signingConfigs {

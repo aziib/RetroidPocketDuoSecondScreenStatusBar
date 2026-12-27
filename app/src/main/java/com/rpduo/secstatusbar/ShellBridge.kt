@@ -49,6 +49,7 @@ object ShellBridgeProtocol {
         "secondary_screen_volume_level_for_headphones",
         "fan_mode",
         "performance_mode",
+        "trigger_input_mode",
         "min_refresh_rate",
         "peak_refresh_rate",
         "keep_screen_on",
