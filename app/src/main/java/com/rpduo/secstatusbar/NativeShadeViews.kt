@@ -4,7 +4,11 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.Context
+import android.graphics.BlendMode
+import android.graphics.BlendModeColorFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -13,7 +17,9 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -21,7 +27,6 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -32,7 +37,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Shared density & animation helpers for Display 2 (320dpi = 2.0x).
+ * Shared density, animation, and Android 16 PendingIntent launch helpers for Display 2 (320dpi = 2.0x).
  */
 internal object ShadeUi {
     // Material 3 Emphasized Decelerate curve for butter-smooth Android 16 motion
@@ -52,6 +57,36 @@ internal object ShadeUi {
             diffSec < 3600 -> "${diffSec / 60}m"
             diffSec < 86400 -> "${diffSec / 3600}h"
             else -> "${diffSec / 86400}d"
+        }
+    }
+
+    /**
+     * Safely sends a notification PendingIntent on Android 14-16 (SDK 34-36) with
+     * MODE_BACKGROUND_ACTIVITY_START_ALLOWED so Background Activity Launch (BAL) restrictions
+     * do not silently drop taps from our Display 2 overlay service.
+     */
+    fun sendPendingIntent(context: Context, pi: PendingIntent?, launchDisplayId: Int? = null): Boolean {
+        if (pi == null) return false
+        return try {
+            val opts = ActivityOptions.makeBasic().apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                }
+                if (launchDisplayId != null) {
+                    setLaunchDisplayId(launchDisplayId)
+                }
+            }
+            pi.send(context, 0, null, null, null, null, opts.toBundle())
+            true
+        } catch (_: Throwable) {
+            try {
+                pi.send()
+                true
+            } catch (_: Throwable) {
+                false
+            }
         }
     }
 }
@@ -380,7 +415,11 @@ class PagedQsCarousel(
     init {
         orientation = VERTICAL
 
+        val pagerTouchSlop = ViewConfiguration.get(context).scaledTouchSlop
         pagerScroll = object : HorizontalScrollView(context) {
+            private var interceptDownX = 0f
+            private var interceptDownY = 0f
+
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val w = MeasureSpec.getSize(widthMeasureSpec)
                 if (w > 0 && w != pageWidthPx) {
@@ -390,6 +429,27 @@ class PagedQsCarousel(
                     }
                 }
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        interceptDownX = ev.x
+                        interceptDownY = ev.y
+                        snapAnimator?.cancel()
+                        return false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = abs(ev.x - interceptDownX)
+                        val dy = abs(ev.y - interceptDownY)
+                        // Only steal gesture from tile buttons on a deliberate horizontal swipe
+                        if (dx > pagerTouchSlop * 1.35f && dx > dy * 1.2f) {
+                            return super.onInterceptTouchEvent(ev)
+                        }
+                        return false
+                    }
+                }
+                return super.onInterceptTouchEvent(ev)
             }
 
             @SuppressLint("ClickableViewAccessibility")
@@ -560,8 +620,9 @@ class PagedQsCarousel(
  * - Badged circular app icon + app name + relative timestamp
  * - Bold title + multi-line body + expandable bigText toggle
  * - Rounded large-icon thumbnail (avatars / media art)
- * - Notification action chips (Mark as read, Pause, Next, etc.)
- * - Smooth 1:1 horizontal Swipe-to-Dismiss with spring-back
+ * - Clickable notification action chips (Android 16 BAL-safe)
+ * - Smooth 1:1 horizontal Swipe Left OR Swipe Right to dismiss with crimson icon reveal
+ * - Native Long-Press (Hold) inline Notification Options bar (Top Screen, App Settings, Dismiss, Done)
  */
 @SuppressLint("ViewConstructor")
 class NativeNotificationCard(
@@ -569,14 +630,23 @@ class NativeNotificationCard(
     private val item: NotifItem,
     private val palette: ThemePalette,
     private val onTapOpen: () -> Unit,
+    private val onOpenTopScreen: () -> Unit,
+    private val onOpenAppSettings: () -> Unit,
+    private val onActionClick: (NotifAction) -> Unit,
     private val onDismiss: () -> Unit
 ) : FrameLayout(context) {
 
     private var expanded = false
+    private var gutsOpen = false
     private val bodyView: TextView
     private val expandBtn: TextView?
     private val cardRoot: LinearLayout
+    private val gutsRow: LinearLayout
+    private val swipeBackdrop: FrameLayout
+    private val swipeLeftIcon: ImageView
+    private val swipeRightIcon: ImageView
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val holdHandler = Handler(Looper.getMainLooper())
 
     init {
         layoutParams = LinearLayout.LayoutParams(
@@ -586,9 +656,41 @@ class NativeNotificationCard(
             bottomMargin = ShadeUi.dp(context, 8f)
         }
 
+        val cardRadius = ShadeUi.dpF(context, 20f)
+
+        // Swipe-to-dismiss reveal backdrop visible when sliding left or right
+        swipeBackdrop = FrameLayout(context).apply {
+            background = GradientDrawable().apply {
+                setColor(if (item.clearable) Color.parseColor("#B71C1C") else palette.tileInactiveBg)
+                cornerRadius = cardRadius
+            }
+            alpha = 0f
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        val trashSz = ShadeUi.dp(context, 20f)
+        val trashMargin = ShadeUi.dp(context, 18f)
+        val delIcon = context.getDrawable(R.drawable.ic_delete)?.mutate()?.apply { setTint(Color.WHITE) }
+        swipeLeftIcon = ImageView(context).apply {
+            setImageDrawable(delIcon)
+            visibility = if (item.clearable) View.VISIBLE else View.GONE
+            layoutParams = LayoutParams(trashSz, trashSz, Gravity.CENTER_VERTICAL or Gravity.START).apply {
+                marginStart = trashMargin
+            }
+        }
+        swipeRightIcon = ImageView(context).apply {
+            setImageDrawable(context.getDrawable(R.drawable.ic_delete)?.mutate()?.apply { setTint(Color.WHITE) })
+            visibility = if (item.clearable) View.VISIBLE else View.GONE
+            layoutParams = LayoutParams(trashSz, trashSz, Gravity.CENTER_VERTICAL or Gravity.END).apply {
+                marginEnd = trashMargin
+            }
+        }
+        swipeBackdrop.addView(swipeLeftIcon)
+        swipeBackdrop.addView(swipeRightIcon)
+        addView(swipeBackdrop)
+
         val cardBg = GradientDrawable().apply {
             setColor(palette.cardSurfaceHigh)
-            cornerRadius = ShadeUi.dpF(context, 20f)
+            cornerRadius = cardRadius
             setStroke(ShadeUi.dp(context, 0.75f), palette.outlineSubtle)
         }
 
@@ -631,7 +733,11 @@ class NativeNotificationCard(
         val iv = ImageView(context).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             if (smallDrawable != null) {
-                smallDrawable.setColorFilter(badgeIconTint, android.graphics.PorterDuff.Mode.SRC_IN)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    smallDrawable.colorFilter = BlendModeColorFilter(badgeIconTint, BlendMode.SRC_IN)
+                } else {
+                    smallDrawable.setTint(badgeIconTint)
+                }
                 setImageDrawable(smallDrawable)
                 val p = ShadeUi.dp(context, 4f)
                 setPadding(p, p, p, p)
@@ -777,33 +883,8 @@ class NativeNotificationCard(
                 orientation = LinearLayout.HORIZONTAL
             }
             item.actions.forEach { action ->
-                val chip = TextView(context).apply {
-                    text = action.title
-                    textSize = 10.5f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    setTextColor(palette.textPrimary)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    background = GradientDrawable().apply {
-                        setColor(palette.tileInactiveBg)
-                        cornerRadius = ShadeUi.dpF(context, 14f)
-                    }
-                    val ph = ShadeUi.dp(context, 10f)
-                    val pv = ShadeUi.dp(context, 4.5f)
-                    setPadding(ph, pv, ph, pv)
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        marginEnd = ShadeUi.dp(context, 6f)
-                    }
-                    setOnClickListener {
-                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        try {
-                            action.intent.send()
-                        } catch (_: Throwable) {
-                        }
-                    }
+                val chip = makeOptionChip(action.title, palette.tileInactiveBg, palette.textPrimary) {
+                    onActionClick(action)
                 }
                 actRow.addView(chip)
             }
@@ -811,8 +892,68 @@ class NativeNotificationCard(
             cardRoot.addView(actScroll)
         }
 
+        // Inline Hold ("Guts") Options Bar — revealed on long-press of the notification card
+        gutsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = ShadeUi.dp(context, 8f)
+            }
+        }
+        if (item.contentIntent != null) {
+            gutsRow.addView(makeOptionChip("Top Screen", palette.tileActiveBg, palette.tileActiveIcon) {
+                toggleGuts(false)
+                onOpenTopScreen()
+            })
+        }
+        gutsRow.addView(makeOptionChip("App Info", palette.tileInactiveBg, palette.textPrimary) {
+            toggleGuts(false)
+            onOpenAppSettings()
+        })
+        if (item.clearable) {
+            gutsRow.addView(makeOptionChip("Dismiss", Color.parseColor("#B71C1C"), Color.WHITE) {
+                onDismiss()
+            })
+        }
+        gutsRow.addView(makeOptionChip("Done", palette.cardSurface, palette.textSecondary) {
+            toggleGuts(false)
+        })
+        cardRoot.addView(gutsRow)
+
         addView(cardRoot)
-        attachSwipeAndTap()
+        attachSwipeHoldAndTap()
+    }
+
+    private fun makeOptionChip(label: String, bgColor: Int, textColor: Int, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            textSize = 10.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(textColor)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = ShadeUi.dpF(context, 14f)
+            }
+            val ph = ShadeUi.dp(context, 10f)
+            val pv = ShadeUi.dp(context, 5f)
+            setPadding(ph, pv, ph, pv)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = ShadeUi.dp(context, 6f)
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
+        }
     }
 
     private fun toggleExpand() {
@@ -828,12 +969,31 @@ class NativeNotificationCard(
         }
     }
 
+    private fun toggleGuts(show: Boolean) {
+        gutsOpen = show
+        gutsRow.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) {
+            gutsRow.alpha = 0f
+            gutsRow.animate().alpha(1f).setDuration(150L).start()
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachSwipeAndTap() {
+    private fun attachSwipeHoldAndTap() {
         var downRawX = 0f
         var downRawY = 0f
         var swiping = false
+        var longPressed = false
+        var thresholdHapticFired = false
         var vt: VelocityTracker? = null
+
+        val longPressRunnable = Runnable {
+            if (!swiping) {
+                longPressed = true
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                toggleGuts(!gutsOpen)
+            }
+        }
 
         cardRoot.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
@@ -841,29 +1001,48 @@ class NativeNotificationCard(
                     downRawX = ev.rawX
                     downRawY = ev.rawY
                     swiping = false
+                    longPressed = false
+                    thresholdHapticFired = false
                     vt?.recycle()
                     vt = VelocityTracker.obtain()
                     vt?.addMovement(ev)
+                    holdHandler.removeCallbacks(longPressRunnable)
+                    holdHandler.postDelayed(longPressRunnable, 420L)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     vt?.addMovement(ev)
                     val dx = ev.rawX - downRawX
                     val dy = ev.rawY - downRawY
-                    if (!swiping && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.25f) {
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                        holdHandler.removeCallbacks(longPressRunnable)
+                    }
+                    if (!swiping && !longPressed && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.15f) {
                         swiping = true
                         parent?.requestDisallowInterceptTouchEvent(true)
                         v.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     }
                     if (swiping) {
-                        val effectiveDx = if (item.clearable) dx else dx * 0.25f
+                        val effectiveDx = if (item.clearable) dx else dx * 0.22f
                         v.translationX = effectiveDx
                         val w = v.width.toFloat().coerceAtLeast(1f)
-                        v.alpha = (1f - (abs(effectiveDx) / (w * 0.85f))).coerceIn(0.18f, 1f)
+                        val frac = (abs(effectiveDx) / (w * 0.45f)).coerceIn(0f, 1f)
+                        v.alpha = (1f - (abs(effectiveDx) / (w * 0.90f))).coerceIn(0.22f, 1f)
+                        swipeBackdrop.alpha = frac
+                        // Show icon on whichever side is revealed
+                        if (item.clearable) {
+                            swipeLeftIcon.alpha = if (effectiveDx > 0f) frac else 0f
+                            swipeRightIcon.alpha = if (effectiveDx < 0f) frac else 0f
+                            if (!thresholdHapticFired && abs(dx) > w * 0.30f) {
+                                thresholdHapticFired = true
+                                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        }
                     }
                     swiping
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    holdHandler.removeCallbacks(longPressRunnable)
                     vt?.addMovement(ev)
                     vt?.computeCurrentVelocity(1000)
                     val vx = vt?.xVelocity ?: 0f
@@ -877,13 +1056,13 @@ class NativeNotificationCard(
 
                     if (swiping) {
                         val shouldDismiss = item.clearable &&
-                            (abs(dx) > w * 0.34f || (abs(vx) > 900f && abs(dx) > w * 0.12f))
+                            (abs(dx) > w * 0.30f || (abs(vx) > 850f && abs(dx) > w * 0.10f))
                         if (shouldDismiss) {
                             val targetX = if (dx >= 0f) w * 1.15f else -w * 1.15f
                             v.animate()
                                 .translationX(targetX)
                                 .alpha(0f)
-                                .setDuration(190L)
+                                .setDuration(180L)
                                 .setInterpolator(ShadeUi.standardDecelerate)
                                 .setListener(object : AnimatorListenerAdapter() {
                                     override fun onAnimationEnd(animation: Animator) {
@@ -893,6 +1072,7 @@ class NativeNotificationCard(
                                 })
                                 .start()
                         } else {
+                            swipeBackdrop.animate().alpha(0f).setDuration(200L).start()
                             v.animate()
                                 .translationX(0f)
                                 .alpha(1f)
@@ -906,9 +1086,10 @@ class NativeNotificationCard(
                                 .start()
                         }
                         true
-                    } else if (ev.actionMasked == MotionEvent.ACTION_UP &&
+                    } else if (!longPressed && ev.actionMasked == MotionEvent.ACTION_UP &&
                         abs(dx) < touchSlop && abs(dy) < touchSlop
                     ) {
+                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         onTapOpen()
                         true
                     } else {

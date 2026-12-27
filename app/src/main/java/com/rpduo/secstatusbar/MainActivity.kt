@@ -1,5 +1,9 @@
 package com.rpduo.secstatusbar
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -12,7 +16,6 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
-import android.view.View
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -22,6 +25,12 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val TEST_CHANNEL_ID = "rpduo_test_notifications"
+        private const val EXTRA_FROM_TEST_NOTIF = "from_test_notif"
+        private var testNotifSeq = 2000
+    }
 
     private lateinit var statusText: TextView
     private var lastExportPath: String? = null
@@ -89,7 +98,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(palette.textPrimary)
         })
         titleCol.addView(TextView(this).apply {
-            text = "Android 16 Split Shade for Display 2 • v1.0.1"
+            text = "Android 16 Split Shade for Display 2 • v1.0.2"
             textSize = 12f
             setTextColor(palette.textSecondary)
         })
@@ -237,6 +246,11 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(controlsRow)
 
+        root.addView(makeButton("Send Test Notification (Tap / Hold / Swipe Left or Right)", palette.tileInactiveBg, palette.textPrimary) {
+            postTestNotification()
+            Toast.makeText(this, "Test notification posted! Open Display 2 shade to tap, hold, or swipe it.", Toast.LENGTH_LONG).show()
+        })
+
         root.addView(makeButton("Save / Update Script Only (Download/rpduo_sec_statusbar.sh)", palette.tileInactiveBg, palette.textPrimary) {
             val exportRes = RootShell.exportScriptToDownloads(this)
             exportRes.onSuccess { path ->
@@ -328,6 +342,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateStatus()
+        handleIncomingIntent(intent)
     }
 
     override fun onDestroy() {
@@ -341,6 +356,69 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateStatus()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_FROM_TEST_NOTIF, false) == true) {
+            intent.removeExtra(EXTRA_FROM_TEST_NOTIF)
+            Toast.makeText(this, "Notification clicked successfully!", Toast.LENGTH_LONG).show()
+        }
+        if (intent?.getBooleanExtra("post_test_notif", false) == true) {
+            intent.removeExtra("post_test_notif")
+            postTestNotification()
+        }
+    }
+
+    private fun postTestNotification() {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(TEST_CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    TEST_CHANNEL_ID,
+                    "Test Notifications",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Interactive test notifications for Display 2 shade verification"
+                }
+            )
+        }
+        val notifId = ++testNotifSeq
+        val tapIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(EXTRA_FROM_TEST_NOTIF, true)
+        }
+        val tapPi = PendingIntent.getActivity(
+            this,
+            notifId,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val openAction = Notification.Action.Builder(
+            null,
+            "Open App",
+            tapPi
+        ).build()
+
+        val notif = Notification.Builder(this, TEST_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notifications)
+            .setContentTitle("Test Notification #${notifId - 2000}")
+            .setContentText("Tap to open, hold for options, or swipe left/right to dismiss.")
+            .setStyle(
+                Notification.BigTextStyle().bigText(
+                    "Tap to open RP Duo Sec StatusBar on Display 2, press and hold to reveal Top Screen / App Info / Dismiss options, or slide left/right to dismiss smoothly."
+                )
+            )
+            .setContentIntent(tapPi)
+            .addAction(openAction)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(notifId, notif)
     }
 
     private fun updateStatus() {

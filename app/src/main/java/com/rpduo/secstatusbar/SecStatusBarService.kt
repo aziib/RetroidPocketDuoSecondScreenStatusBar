@@ -4,9 +4,11 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
@@ -40,6 +42,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -235,14 +238,27 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 NotificationChannel(
                     CHANNEL_ID,
                     "Secondary Display Status Bar",
-                    NotificationManager.IMPORTANCE_LOW
-                )
+                    NotificationManager.IMPORTANCE_MIN
+                ).apply {
+                    setShowBadge(false)
+                }
             )
         }
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            1002,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("RP Duo Secondary Status Bar")
-            .setContentText("Active on bottom display")
+            .setContentText("Active on Display 2 • Tap to configure")
             .setSmallIcon(R.drawable.ic_notifications)
+            .setContentIntent(pi)
+            .setShowWhen(false)
             .setOngoing(true)
             .build()
     }
@@ -343,14 +359,41 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         val params = shadeParams ?: return
         val wm = secWm ?: return
         shadeTouchable = active
-        params.flags = if (active) {
-            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        if (active) {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                params.blurBehindRadius = 32
+            }
         } else {
-            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                params.flags = params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                params.blurBehindRadius = 0
+            }
         }
         try {
             wm.updateViewLayout(root, params)
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun launchActivityOnDisplay(intent: Intent, displayId: Int = TARGET_DISPLAY_ID) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            val opts = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
+            startActivity(intent, opts.toBundle())
+        } catch (_: Throwable) {
+            try {
+                startActivity(intent)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun showToast(msg: String) {
+        mainHandler.post {
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -671,11 +714,14 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             onPlayPause = { SecNotificationListener.mediaPlayPause() },
             onNext = { SecNotificationListener.mediaSkipNext() },
             onOpenApp = {
-                try {
-                    SecNotificationListener.latestMedia?.contentIntent?.send()
-                    animateShadeTo(open = false, velocityY = 0f)
-                } catch (_: Throwable) {
+                val media = SecNotificationListener.latestMedia
+                val sent = ShadeUi.sendPendingIntent(this, media?.contentIntent, TARGET_DISPLAY_ID)
+                if (!sent && media != null) {
+                    packageManager.getLaunchIntentForPackage(media.pkg)?.let {
+                        launchActivityOnDisplay(it, TARGET_DISPLAY_ID)
+                    }
                 }
+                animateShadeTo(open = false, velocityY = 0f)
             }
         ).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -823,8 +869,8 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         )
         panel.translationY = -panelHeightPx.toFloat()
 
-        // Start NOT_TOUCHABLE so the hidden shade never intercepts Display 2 touches
-        val params = baseOverlayParams(secDisplayHeight, focusable = false, touchable = false, blurBehind = true)
+        // Start NOT_TOUCHABLE and without blur so hidden shade has zero overhead or Display 0 impact
+        val params = baseOverlayParams(secDisplayHeight, focusable = false, touchable = false, blurBehind = false)
         shadeTouchable = false
         shadeRoot = root
         shadePanel = panel
@@ -884,11 +930,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             }
             setOnClickListener {
                 animateShadeTo(open = false, velocityY = 0f)
-                startActivity(
-                    Intent(this@SecStatusBarService, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                )
+                launchActivityOnDisplay(Intent(this@SecStatusBarService, MainActivity::class.java), TARGET_DISPLAY_ID)
             }
         }
         val dotSz = ShadeUi.dp(ctx, 7f)
@@ -913,9 +955,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         // Settings circular icon button
         header.addView(makeHeaderCircleButton(ctx, R.drawable.ic_settings) {
             animateShadeTo(open = false, velocityY = 0f)
-            startActivity(Intent(Settings.ACTION_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
+            launchActivityOnDisplay(Intent(Settings.ACTION_SETTINGS), TARGET_DISPLAY_ID)
         })
 
         return header
@@ -1002,38 +1042,75 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         val list = listOf(
             // === PAGE 1 (8 Circled Icons) ===
             CircledQsTileView(ctx, "wifi", R.drawable.ic_wifi, "Wi-Fi", "On", stateWifi, palette) { t ->
-                stateWifi = !stateWifi
-                RootShell.toggleWifi(stateWifi)
-                t.updateState(
-                    isActive = stateWifi,
-                    newSubtitle = if (stateWifi) "On" else "Off",
-                    newIconRes = if (stateWifi) R.drawable.ic_wifi else R.drawable.ic_wifi_off
-                )
+                if (stateRootConnected) {
+                    stateWifi = !stateWifi
+                    RootShell.toggleWifi(stateWifi)
+                    t.updateState(
+                        isActive = stateWifi,
+                        newSubtitle = if (stateWifi) "On" else "Off",
+                        newIconRes = if (stateWifi) R.drawable.ic_wifi else R.drawable.ic_wifi_off
+                    )
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    val panelIntent = Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                    if (panelIntent.resolveActivity(packageManager) != null) {
+                        launchActivityOnDisplay(panelIntent, TARGET_DISPLAY_ID)
+                    } else {
+                        launchActivityOnDisplay(Intent(Settings.ACTION_WIFI_SETTINGS), TARGET_DISPLAY_ID)
+                    }
+                }
             },
             CircledQsTileView(ctx, "bt", R.drawable.ic_bluetooth, "Bluetooth", "Off", stateBt, palette) { t ->
-                stateBt = !stateBt
-                RootShell.toggleBluetooth(stateBt)
-                t.updateState(isActive = stateBt, newSubtitle = if (stateBt) "On" else "Off")
+                if (stateRootConnected) {
+                    stateBt = !stateBt
+                    RootShell.toggleBluetooth(stateBt)
+                    t.updateState(isActive = stateBt, newSubtitle = if (stateBt) "On" else "Off")
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    launchActivityOnDisplay(Intent(Settings.ACTION_BLUETOOTH_SETTINGS), TARGET_DISPLAY_ID)
+                }
             },
             CircledQsTileView(ctx, "refresh", R.drawable.ic_refresh, "Refresh", "120Hz", stateRefresh120, palette) { t ->
-                stateRefresh120 = !stateRefresh120
-                RootShell.setRefreshRate(if (stateRefresh120) 120 else 60, this)
-                t.updateState(isActive = stateRefresh120, newSubtitle = if (stateRefresh120) "120Hz" else "60Hz")
+                val next120 = !stateRefresh120
+                val hz = if (next120) 120 else 60
+                val wrote = RootShell.setRefreshRate(hz, this)
+                if (stateRootConnected || wrote) {
+                    stateRefresh120 = next120
+                    t.updateState(isActive = stateRefresh120, newSubtitle = "${hz}Hz")
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    showToast("Run root script for 1-tap Refresh Rate (opening Display Settings)")
+                    launchActivityOnDisplay(Intent(Settings.ACTION_DISPLAY_SETTINGS), TARGET_DISPLAY_ID)
+                }
             },
             CircledQsTileView(ctx, "fan", R.drawable.ic_fan, "Fan", fanShortLabel(stateFanMode), stateFanMode != 0, palette) { t ->
-                stateFanMode = when (stateFanMode) {
+                val nextMode = when (stateFanMode) {
                     0 -> 1
                     1 -> 4
                     4 -> 5
                     else -> 0
                 }
-                RootShell.setFanMode(stateFanMode, this)
-                t.updateState(isActive = stateFanMode != 0, newSubtitle = fanShortLabel(stateFanMode))
+                val wrote = RootShell.setFanMode(nextMode, this)
+                if (stateRootConnected || wrote) {
+                    stateFanMode = nextMode
+                    t.updateState(isActive = stateFanMode != 0, newSubtitle = fanShortLabel(stateFanMode))
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    showToast("Run root script for 1-tap Fan Mode (opening Handheld Settings)")
+                    RootShell.openHandheldSettings(this)
+                }
             },
             CircledQsTileView(ctx, "perf", R.drawable.ic_speed, "Perf", perfShortLabel(statePerfMode), statePerfMode != 0, palette) { t ->
-                statePerfMode = (statePerfMode + 1) % 3
-                RootShell.setPerformanceMode(statePerfMode, this)
-                t.updateState(isActive = statePerfMode != 0, newSubtitle = perfShortLabel(statePerfMode))
+                val nextMode = (statePerfMode + 1) % 3
+                val wrote = RootShell.setPerformanceMode(nextMode, this)
+                if (stateRootConnected || wrote) {
+                    statePerfMode = nextMode
+                    t.updateState(isActive = statePerfMode != 0, newSubtitle = perfShortLabel(statePerfMode))
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    showToast("Run root script for 1-tap Performance Mode (opening Handheld Settings)")
+                    RootShell.openHandheldSettings(this)
+                }
             },
             CircledQsTileView(ctx, "rotate", R.drawable.ic_rotation, "Rotate", "Auto", stateAutoRotate, palette) { t ->
                 stateAutoRotate = !stateAutoRotate
@@ -1041,9 +1118,29 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 t.updateState(isActive = stateAutoRotate, newSubtitle = if (stateAutoRotate) "Auto" else "Locked")
             },
             CircledQsTileView(ctx, "dnd", R.drawable.ic_dnd, "DND", "Off", stateDnd, palette) { t ->
-                stateDnd = !stateDnd
-                RootShell.setDoNotDisturb(stateDnd)
-                t.updateState(isActive = stateDnd, newSubtitle = if (stateDnd) "On" else "Off")
+                val nm = getSystemService(NotificationManager::class.java)
+                when {
+                    stateRootConnected -> {
+                        stateDnd = !stateDnd
+                        RootShell.setDoNotDisturb(stateDnd)
+                        t.updateState(isActive = stateDnd, newSubtitle = if (stateDnd) "On" else "Off")
+                    }
+                    nm.isNotificationPolicyAccessGranted -> {
+                        stateDnd = !stateDnd
+                        nm.setInterruptionFilter(
+                            if (stateDnd) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                            else NotificationManager.INTERRUPTION_FILTER_ALL
+                        )
+                        t.updateState(isActive = stateDnd, newSubtitle = if (stateDnd) "On" else "Off")
+                    }
+                    else -> {
+                        animateShadeTo(open = false, velocityY = 0f)
+                        launchActivityOnDisplay(
+                            Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
+                            TARGET_DISPLAY_ID
+                        )
+                    }
+                }
             },
             CircledQsTileView(ctx, "sound", R.drawable.ic_volume_on, "Sound", "On", stateSoundOn, palette) { t ->
                 val am = getSystemService(AudioManager::class.java)
@@ -1065,37 +1162,77 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
 
             // === PAGE 2 (Swipe right for 8 more Circled Icons!) ===
             CircledQsTileView(ctx, "awake", R.drawable.ic_keep_awake, "Awake", "Off", stateKeepAwake, palette) { t ->
-                stateKeepAwake = !stateKeepAwake
-                RootShell.setKeepScreenOn(stateKeepAwake, this)
-                t.updateState(isActive = stateKeepAwake, newSubtitle = if (stateKeepAwake) "On" else "Off")
+                val next = !stateKeepAwake
+                val wrote = RootShell.setKeepScreenOn(next, this)
+                if (stateRootConnected || wrote) {
+                    stateKeepAwake = next
+                    t.updateState(isActive = stateKeepAwake, newSubtitle = if (stateKeepAwake) "On" else "Off")
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    showToast("Run root script for 1-tap Keep Awake (opening Handheld Settings)")
+                    RootShell.openHandheldSettings(this)
+                }
             },
             CircledQsTileView(ctx, "night", R.drawable.ic_night_light, "Night", "Off", stateNightLight, palette) { t ->
-                stateNightLight = !stateNightLight
-                RootShell.setNightLight(stateNightLight)
-                t.updateState(isActive = stateNightLight, newSubtitle = if (stateNightLight) "On" else "Off")
+                if (stateRootConnected) {
+                    stateNightLight = !stateNightLight
+                    RootShell.setNightLight(stateNightLight)
+                    t.updateState(isActive = stateNightLight, newSubtitle = if (stateNightLight) "On" else "Off")
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    launchActivityOnDisplay(Intent(Settings.ACTION_NIGHT_DISPLAY_SETTINGS), TARGET_DISPLAY_ID)
+                }
             },
             CircledQsTileView(ctx, "saver", R.drawable.ic_battery_saver, "Saver", "Off", stateBatterySaver, palette) { t ->
-                stateBatterySaver = !stateBatterySaver
-                RootShell.setBatterySaver(stateBatterySaver)
-                t.updateState(isActive = stateBatterySaver, newSubtitle = if (stateBatterySaver) "On" else "Off")
+                if (stateRootConnected) {
+                    stateBatterySaver = !stateBatterySaver
+                    RootShell.setBatterySaver(stateBatterySaver)
+                    t.updateState(isActive = stateBatterySaver, newSubtitle = if (stateBatterySaver) "On" else "Off")
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    launchActivityOnDisplay(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), TARGET_DISPLAY_ID)
+                }
             },
             CircledQsTileView(ctx, "airplane", R.drawable.ic_airplane, "Airplane", "Off", stateAirplane, palette) { t ->
-                stateAirplane = !stateAirplane
-                RootShell.setAirplaneMode(stateAirplane)
-                t.updateState(isActive = stateAirplane, newSubtitle = if (stateAirplane) "On" else "Off")
+                if (stateRootConnected) {
+                    stateAirplane = !stateAirplane
+                    RootShell.setAirplaneMode(stateAirplane)
+                    t.updateState(isActive = stateAirplane, newSubtitle = if (stateAirplane) "On" else "Off")
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    launchActivityOnDisplay(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), TARGET_DISPLAY_ID)
+                }
             },
             CircledQsTileView(ctx, "focus", R.drawable.ic_focus_lock, "Focus", "Off", stateFocusLock, palette) { t ->
-                stateFocusLock = !stateFocusLock
-                RootShell.setFocusLock(stateFocusLock, this)
-                t.updateState(isActive = stateFocusLock, newSubtitle = if (stateFocusLock) "Locked" else "Off")
+                val next = !stateFocusLock
+                val wrote = RootShell.setFocusLock(next, this)
+                if (stateRootConnected || wrote) {
+                    stateFocusLock = next
+                    t.updateState(isActive = stateFocusLock, newSubtitle = if (stateFocusLock) "Locked" else "Off")
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    showToast("Run root script for 1-tap Focus Lock (opening Handheld Settings)")
+                    RootShell.openHandheldSettings(this)
+                }
             },
             CircledQsTileView(ctx, "shot", R.drawable.ic_screenshot, "Capture", "Screen", false, palette) {
                 animateShadeTo(open = false, velocityY = 0f)
-                mainHandler.postDelayed({ RootShell.takeScreenshot() }, 280L)
+                if (stateRootConnected) {
+                    mainHandler.postDelayed({
+                        RootShell.takeScreenshot()
+                        showToast("Saved Display 2 screenshot")
+                    }, 300L)
+                } else {
+                    showToast("Run root script via Handheld Settings to capture Display 2")
+                }
             },
             CircledQsTileView(ctx, "topshade", R.drawable.ic_top_shade, "Top Bar", "Open", false, palette) {
                 animateShadeTo(open = false, velocityY = 0f)
-                RootShell.openSystemShade(quickSettings = false)
+                if (stateRootConnected) {
+                    RootShell.openSystemShade(quickSettings = false)
+                } else {
+                    showToast("Run root script via Handheld Settings to open Top Bar remotely")
+                }
             },
             CircledQsTileView(ctx, "handheld", R.drawable.ic_settings, "Handheld", "Settings", false, palette) {
                 animateShadeTo(open = false, velocityY = 0f)
@@ -1477,11 +1614,38 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     item = item,
                     palette = palette,
                     onTapOpen = {
-                        try {
-                            item.contentIntent?.send()
-                            animateShadeTo(open = false, velocityY = 0f)
-                        } catch (_: Throwable) {
+                        val launched = ShadeUi.sendPendingIntent(this, item.contentIntent, TARGET_DISPLAY_ID)
+                        if (!launched) {
+                            packageManager.getLaunchIntentForPackage(item.pkg)?.let {
+                                launchActivityOnDisplay(it, TARGET_DISPLAY_ID)
+                            }
                         }
+                        if (item.autoCancel && item.clearable) {
+                            SecNotificationListener.dismiss(item.key)
+                        }
+                        animateShadeTo(open = false, velocityY = 0f)
+                    },
+                    onOpenTopScreen = {
+                        val launched = ShadeUi.sendPendingIntent(this, item.contentIntent, Display.DEFAULT_DISPLAY)
+                        if (!launched) {
+                            packageManager.getLaunchIntentForPackage(item.pkg)?.let {
+                                launchActivityOnDisplay(it, Display.DEFAULT_DISPLAY)
+                            }
+                        }
+                        if (item.autoCancel && item.clearable) {
+                            SecNotificationListener.dismiss(item.key)
+                        }
+                        animateShadeTo(open = false, velocityY = 0f)
+                    },
+                    onOpenAppSettings = {
+                        val settingsIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, item.pkg)
+                        }
+                        launchActivityOnDisplay(settingsIntent, TARGET_DISPLAY_ID)
+                        animateShadeTo(open = false, velocityY = 0f)
+                    },
+                    onActionClick = { action ->
+                        ShadeUi.sendPendingIntent(this, action.intent, TARGET_DISPLAY_ID)
                     },
                     onDismiss = {
                         SecNotificationListener.dismiss(item.key)

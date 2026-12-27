@@ -52,7 +52,7 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
   - **Page 2:** Keep Screen On, Night Light, Battery Saver, Airplane Mode, Screen Focus Lock, Capture (Display 2 Screenshot), Top Bar (System Shade), Handheld Settings.
 - **Dedicated Media Player Card** — Displays album cover art (with subtle tinted cover backdrop), song title, artist name, and **Previous / Play-Pause / Next** controls right below the Quick Settings icons while keeping media playback cleanly out of your notifications list.
 - **Dual-Panel Pill Brightness Sliders** — Iconic Android 16 capsule sliders for independent **Bottom Screen** (`panel1-backlight`) and **Top Screen** (`panel0-backlight`) brightness control.
-- **Rich Interactive Notifications** — Circular app icon badges, relative timestamps, expandable text, large thumbnails, scrollable action buttons, and 1:1 horizontal swipe-to-dismiss.
+- **Rich Interactive Notifications** — Circular app icon badges, relative timestamps, expandable text, large thumbnails, Android 16 BAL-safe tap & action button launching, crimson left/right swipe-to-dismiss reveal, and inline **long-press (hold) options** (**Top Screen**, **App Info**, **Dismiss**, **Done**).
 - **Auto-Hiding Top Horizontal Bar** — Completely disappears when closed so launchers (like CocoonShell) and games remain 100% unobstructed; smoothly reveals only when pulling down from the top edge.
 - **120fps Velocity-Tracked Animations** — Hardware-layered 1:1 pull-down & pull-up tracking with Material 3 Emphasized Decelerate physics.
 - **No Magisk / `su` Required** — Embeds a root helper script designed for Retroid's built-in **Handheld Settings → Advanced → Run script as Root** feature, starting an allowlisted localhost root bridge (`127.0.0.1:47291`) and `fts_ts_sec` top-edge swipe watcher.
@@ -63,7 +63,7 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 
 ### 1. Download & Install the APK
 1. Download the latest signed APK from [**Releases**](https://github.com/aziib/RetroidPocketDuoSecondScreenStatusBar/releases/latest).
-2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v1.0.1.apk`).
+2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v1.0.2.apk`).
 
 ### 2. Recommended 1-Tap Setup (via Retroid Handheld Settings)
 Stock Retroid firmware does not ship a `su` binary, so this app integrates directly with Retroid's built-in **Run script as Root**:
@@ -90,6 +90,7 @@ If you prefer not to run the root script:
 - **Open Shade:** Swipe down from the top edge of the bottom screen (Display 2).
 - **More Quick Settings:** Swipe left/right on the circled Quick Settings icons to switch between Page 1 and Page 2.
 - **Dismiss Notification:** Swipe any clearable notification card left or right.
+- **Notification Options (Hold):** Press and hold any notification card to open inline **Top Screen**, **App Info**, and **Dismiss** options.
 - **Close Shade:** Swipe up on the bottom drag handle pill, or tap the dimmed area below the shade.
 
 ---

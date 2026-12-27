@@ -115,32 +115,36 @@ object RootShell {
         sendBridgeCommandAsync("BT ${if (enable) "enable" else "disable"}")
     }
 
-    fun setFanMode(mode: Int, context: Context? = null) {
+    fun setFanMode(mode: Int, context: Context? = null): Boolean {
         // Retroid Pocket Duo fan_mode: 0=Off, 1=Quiet, 4=Smart, 5=Sport
-        tryPutSystemInt(context, "fan_mode", mode)
+        val ok = tryPutSystemInt(context, "fan_mode", mode)
         sendBridgeCommandAsync("FAN $mode")
+        return ok
     }
 
-    fun setPerformanceMode(mode: Int, context: Context? = null) {
+    fun setPerformanceMode(mode: Int, context: Context? = null): Boolean {
         // Retroid Pocket Duo performance_mode: 0=Standard, 1=Performance, 2=High
-        tryPutSystemInt(context, "performance_mode", mode)
+        val ok = tryPutSystemInt(context, "performance_mode", mode)
         sendBridgeCommandAsync("PERF $mode")
+        return ok
     }
 
-    fun setAutoRotate(enabled: Boolean, context: Context? = null) {
+    fun setAutoRotate(enabled: Boolean, context: Context? = null): Boolean {
         val v = if (enabled) 1 else 0
-        tryPutSystemInt(context, Settings.System.ACCELEROMETER_ROTATION, v)
+        val ok = tryPutSystemInt(context, Settings.System.ACCELEROMETER_ROTATION, v)
         sendBridgeCommandAsync("ROTATE $v")
+        return ok
     }
 
     fun setDoNotDisturb(enabled: Boolean) {
         sendBridgeCommandAsync("DND ${if (enabled) 1 else 0}")
     }
 
-    fun setKeepScreenOn(enabled: Boolean, context: Context? = null) {
+    fun setKeepScreenOn(enabled: Boolean, context: Context? = null): Boolean {
         val v = if (enabled) 1 else 0
-        tryPutSystemInt(context, "keep_screen_on", v)
+        val ok = tryPutSystemInt(context, "keep_screen_on", v)
         sendBridgeCommandAsync("AWAKE $v")
+        return ok
     }
 
     fun setNightLight(enabled: Boolean) {
@@ -155,26 +159,30 @@ object RootShell {
         sendBridgeCommandAsync("AIRPLANE ${if (enabled) 1 else 0}")
     }
 
-    fun setFocusLock(enabled: Boolean, context: Context? = null) {
+    fun setFocusLock(enabled: Boolean, context: Context? = null): Boolean {
         val v = if (enabled) 1 else 0
-        tryPutSystemInt(context, "screen_focus_lock", v)
+        val ok = tryPutSystemInt(context, "screen_focus_lock", v)
         sendBridgeCommandAsync("FOCUSLOCK $v")
+        return ok
     }
 
     fun takeScreenshot() {
         sendBridgeCommandAsync("SCREENSHOT")
     }
 
-    fun setRefreshRate(hz: Int, context: Context? = null) {
+    fun setRefreshRate(hz: Int, context: Context? = null): Boolean {
         val target = if (hz >= 120) 120 else 60
+        var ok = false
         if (context != null && Settings.System.canWrite(context)) {
             try {
-                Settings.System.putFloat(context.contentResolver, "min_refresh_rate", target.toFloat())
-                Settings.System.putFloat(context.contentResolver, "peak_refresh_rate", target.toFloat())
+                val a = Settings.System.putFloat(context.contentResolver, "min_refresh_rate", target.toFloat())
+                val b = Settings.System.putFloat(context.contentResolver, "peak_refresh_rate", target.toFloat())
+                ok = a && b
             } catch (_: Throwable) {
             }
         }
         sendBridgeCommandAsync("REFRESH $target")
+        return ok
     }
 
     fun setPanelBacklight(panelIndex: Int, normalized: Float, context: Context? = null) {
@@ -198,13 +206,14 @@ object RootShell {
         sendBridgeCommandAsync("BRIGHTNESS $panelIndex $raw")
     }
 
-    private fun tryPutSystemInt(context: Context?, key: String, value: Int) {
+    private fun tryPutSystemInt(context: Context?, key: String, value: Int): Boolean {
         if (context != null && Settings.System.canWrite(context)) {
             try {
-                Settings.System.putInt(context.contentResolver, key, value)
+                return Settings.System.putInt(context.contentResolver, key, value)
             } catch (_: Throwable) {
             }
         }
+        return false
     }
 
     /**

@@ -32,6 +32,7 @@ data class NotifItem(
     val postTime: Long,
     val clearable: Boolean,
     val ongoing: Boolean,
+    val autoCancel: Boolean,
     val accentColor: Int,
     val smallIcon: Icon?,
     val largeIcon: Icon?,
@@ -303,7 +304,8 @@ class SecNotificationListener : NotificationListenerService() {
 
         val nonMediaItems = active
             .filter {
-                it.packageName != packageName &&
+                val isOwnServiceNotif = it.packageName == packageName && it.id == 1002
+                !isOwnServiceNotif &&
                     (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0 &&
                     !isMediaNotification(it)
             }
@@ -336,6 +338,7 @@ class SecNotificationListener : NotificationListenerService() {
                     postTime = sbn.postTime,
                     clearable = sbn.isClearable,
                     ongoing = sbn.isOngoing,
+                    autoCancel = (n.flags and Notification.FLAG_AUTO_CANCEL) != 0,
                     accentColor = n.color,
                     smallIcon = n.smallIcon,
                     largeIcon = n.getLargeIcon(),
