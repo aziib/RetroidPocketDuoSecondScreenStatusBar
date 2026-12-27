@@ -636,16 +636,20 @@ class PagedQsCarousel(
  * - Bold title + multi-line body + expandable bigText toggle
  * - Rounded large-icon thumbnail (avatars / media art)
  * - Clickable notification action chips (Android 16 BAL-safe)
- * - Smooth 1:1 horizontal Swipe Left OR Swipe Right to dismiss with crimson icon reveal
- * - Native Long-Press (Hold) inline Notification Options bar (Top Screen, App Settings, Dismiss, Done)
+ * - Smooth 1:1 horizontal Swipe Left OR Swipe Right to dismiss with crimson icon reveal (rootless)
+ * - Native Long-Press (Hold) inline options: Minimize/Expand, Hide, Hide App, App Info, Dismiss, Done
+ *   (Minimize, Hide, and Hide App are Display 2 local only and NEVER tamper with Display 0 notifications)
  */
 @SuppressLint("ViewConstructor")
 class NativeNotificationCard(
     context: Context,
     private val item: NotifItem,
     private val palette: ThemePalette,
+    private var minimized: Boolean,
     private val onTapOpen: () -> Unit,
-    private val onOpenTopScreen: () -> Unit,
+    private val onToggleMinimize: (Boolean) -> Unit,
+    private val onHideNotification: () -> Unit,
+    private val onHideApp: () -> Unit,
     private val onOpenAppSettings: () -> Unit,
     private val onActionClick: (NotifAction) -> Unit,
     private val onDismiss: () -> Unit
@@ -655,8 +659,13 @@ class NativeNotificationCard(
     private var gutsOpen = false
     private val bodyView: TextView
     private val expandBtn: TextView?
+    private val contentRow: LinearLayout
+    private val actionsScroll: HorizontalScrollView?
+    private val compactTitleView: TextView
+    private val metaLabelView: TextView
     private val cardRoot: LinearLayout
-    private val gutsRow: LinearLayout
+    private val gutsScroll: HorizontalScrollView
+    private val minimizeChip: TextView
     private val swipeBackdrop: FrameLayout
     private val swipeLeftIcon: ImageView
     private val swipeRightIcon: ImageView
@@ -713,12 +722,12 @@ class NativeNotificationCard(
             orientation = LinearLayout.VERTICAL
             background = cardBg
             val padH = ShadeUi.dp(context, 13f)
-            val padV = ShadeUi.dp(context, 11f)
+            val padV = ShadeUi.dp(context, 10f)
             setPadding(padH, padV, padH, padV)
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
 
-        // Top meta row: [Circular Icon] AppName • 2m   [Expand]
+        // Top meta row: [Circular Icon] AppName • 2m (or compact title when minimized)   [Expand]
         val metaRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -778,7 +787,7 @@ class NativeNotificationCard(
             append(" • ")
             append(ShadeUi.relativeTime(item.postTime))
         }
-        metaRow.addView(TextView(context).apply {
+        metaLabelView = TextView(context).apply {
             text = metaText
             textSize = 10.5f
             maxLines = 1
@@ -787,32 +796,51 @@ class NativeNotificationCard(
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = ShadeUi.dp(context, 8f)
             }
-        })
+        }
+        metaRow.addView(metaLabelView)
+
+        compactTitleView = TextView(context).apply {
+            text = "${item.appName} — ${item.title}"
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(palette.textPrimary)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = ShadeUi.dp(context, 8f)
+            }
+        }
+        metaRow.addView(compactTitleView)
 
         val hasExpandableText = item.bigText.length > item.text.length + 10 || item.text.length > 85
-        expandBtn = if (hasExpandableText) {
-            TextView(context).apply {
-                text = "▾"
-                textSize = 13f
-                gravity = Gravity.CENTER
-                setTextColor(palette.textSecondary)
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(palette.tileInactiveBg)
+        expandBtn = TextView(context).apply {
+            text = "▾"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(palette.textSecondary)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.tileInactiveBg)
+            }
+            val sz = ShadeUi.dp(context, 22f)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                marginStart = ShadeUi.dp(context, 6f)
+            }
+            visibility = if (hasExpandableText || minimized) View.VISIBLE else View.GONE
+            setOnClickListener {
+                if (minimized) {
+                    applyMinimizedState(false)
+                    onToggleMinimize(false)
+                } else {
+                    toggleExpand()
                 }
-                val sz = ShadeUi.dp(context, 22f)
-                layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
-                    marginStart = ShadeUi.dp(context, 6f)
-                }
-                setOnClickListener { toggleExpand() }
-            }.also { metaRow.addView(it) }
-        } else {
-            null
-        }
+            }
+        }.also { metaRow.addView(it) }
         cardRoot.addView(metaRow)
 
         // Content row: Title + Body on left, optional rounded LargeIcon thumbnail on right
-        val contentRow = LinearLayout(context).apply {
+        contentRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -883,8 +911,8 @@ class NativeNotificationCard(
         cardRoot.addView(contentRow)
 
         // Action buttons row (if any)
-        if (item.actions.isNotEmpty()) {
-            val actScroll = HorizontalScrollView(context).apply {
+        actionsScroll = if (item.actions.isNotEmpty()) {
+            HorizontalScrollView(context).apply {
                 isHorizontalScrollBarEnabled = false
                 overScrollMode = OVER_SCROLL_NEVER
                 layoutParams = LinearLayout.LayoutParams(
@@ -893,24 +921,24 @@ class NativeNotificationCard(
                 ).apply {
                     topMargin = ShadeUi.dp(context, 7f)
                 }
-            }
-            val actRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-            item.actions.forEach { action ->
-                val chip = makeOptionChip(action.title, palette.tileInactiveBg, palette.textPrimary) {
-                    onActionClick(action)
+                val actRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
                 }
-                actRow.addView(chip)
-            }
-            actScroll.addView(actRow)
-            cardRoot.addView(actScroll)
+                item.actions.forEach { action ->
+                    actRow.addView(makeOptionChip(action.title, palette.tileInactiveBg, palette.textPrimary) {
+                        onActionClick(action)
+                    })
+                }
+                addView(actRow)
+            }.also { cardRoot.addView(it) }
+        } else {
+            null
         }
 
         // Inline Hold ("Guts") Options Bar — revealed on long-press of the notification card
-        gutsRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        gutsScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_NEVER
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -919,12 +947,31 @@ class NativeNotificationCard(
                 topMargin = ShadeUi.dp(context, 8f)
             }
         }
-        if (item.contentIntent != null) {
-            gutsRow.addView(makeOptionChip("Top Screen", palette.tileActiveBg, palette.tileActiveIcon) {
-                toggleGuts(false)
-                onOpenTopScreen()
-            })
+        val gutsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
+
+        minimizeChip = makeOptionChip(
+            if (minimized) "Expand" else "Minimize",
+            palette.tileActiveBg,
+            palette.tileActiveIcon
+        ) {
+            val nextMin = !minimized
+            applyMinimizedState(nextMin)
+            onToggleMinimize(nextMin)
+            toggleGuts(false)
+        }
+        gutsRow.addView(minimizeChip)
+
+        gutsRow.addView(makeOptionChip("Hide", palette.tileInactiveBg, palette.textPrimary) {
+            toggleGuts(false)
+            onHideNotification()
+        })
+        gutsRow.addView(makeOptionChip("Hide App", palette.tileInactiveBg, palette.textPrimary) {
+            toggleGuts(false)
+            onHideApp()
+        })
         gutsRow.addView(makeOptionChip("App Info", palette.tileInactiveBg, palette.textPrimary) {
             toggleGuts(false)
             onOpenAppSettings()
@@ -937,10 +984,34 @@ class NativeNotificationCard(
         gutsRow.addView(makeOptionChip("Done", palette.cardSurface, palette.textSecondary) {
             toggleGuts(false)
         })
-        cardRoot.addView(gutsRow)
+        gutsScroll.addView(gutsRow)
+        cardRoot.addView(gutsScroll)
 
         addView(cardRoot)
+        applyMinimizedState(minimized)
         attachSwipeHoldAndTap()
+    }
+
+    private fun applyMinimizedState(isMin: Boolean) {
+        minimized = isMin
+        val hasExpandableText = item.bigText.length > item.text.length + 10 || item.text.length > 85
+        if (isMin) {
+            metaLabelView.visibility = View.GONE
+            compactTitleView.visibility = View.VISIBLE
+            contentRow.visibility = View.GONE
+            actionsScroll?.visibility = View.GONE
+            expandBtn?.visibility = View.VISIBLE
+            expandBtn?.text = "▾"
+            minimizeChip.text = "Expand"
+        } else {
+            metaLabelView.visibility = View.VISIBLE
+            compactTitleView.visibility = View.GONE
+            contentRow.visibility = View.VISIBLE
+            actionsScroll?.visibility = View.VISIBLE
+            expandBtn?.visibility = if (hasExpandableText) View.VISIBLE else View.GONE
+            expandBtn?.text = if (expanded) "▴" else "▾"
+            minimizeChip.text = "Minimize"
+        }
     }
 
     private fun makeOptionChip(label: String, bgColor: Int, textColor: Int, onClick: () -> Unit): TextView {
@@ -986,10 +1057,10 @@ class NativeNotificationCard(
 
     private fun toggleGuts(show: Boolean) {
         gutsOpen = show
-        gutsRow.visibility = if (show) View.VISIBLE else View.GONE
+        gutsScroll.visibility = if (show) View.VISIBLE else View.GONE
         if (show) {
-            gutsRow.alpha = 0f
-            gutsRow.animate().alpha(1f).setDuration(150L).start()
+            gutsScroll.alpha = 0f
+            gutsScroll.animate().alpha(1f).setDuration(150L).start()
         }
     }
 

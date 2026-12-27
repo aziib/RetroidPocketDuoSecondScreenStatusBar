@@ -5,7 +5,7 @@
 <h1 align="center">RP Duo Sec StatusBar</h1>
 
 <p align="center">
-  <strong>Native Android 16 Split Notification Shade & Quick Settings for the Retroid Pocket Duo's Bottom Screen (Display 2)</strong>
+  <strong>100% Rootless Android 16 Split Notification Shade & Quick Settings for the Retroid Pocket Duo's Bottom Screen (Display 2)</strong>
 </p>
 
 <p align="center">
@@ -13,6 +13,7 @@
     <img src="https://img.shields.io/github/v/release/aziib/RetroidPocketDuoSecondScreenStatusBar?style=for-the-badge&color=1E6AE1" alt="Latest Release" />
   </a>
   <img src="https://img.shields.io/badge/Android-16%20(SDK%2036)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 16" />
+  <img src="https://img.shields.io/badge/Root-Not%20Required-2E7D32?style=for-the-badge" alt="100% Rootless" />
   <a href="https://github.com/sponsors/aziib">
     <img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="GitHub Sponsors" />
   </a>
@@ -27,35 +28,45 @@
 
 Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single status bar and pull-down notification shade on the top display (`displayId = 0`). The bottom 4:3 screen (`displayId = 2`, `1280×960 @ 320dpi`) has a navigation bar, but **no status bar and no pull-down Quick Settings or Notifications shade**.
 
-**RP Duo Sec StatusBar** solves this by adding a native-feeling, 120fps **Android 16 Material You 4:3 Split Shade** directly on Display 2 — complete with swipeable circled Quick Settings icons, a dedicated Media Player card with album art, independent Top & Bottom screen brightness sliders, interactive notifications, and an auto-hiding top bar that stays completely out of your way while gaming.
+**RP Duo Sec StatusBar v2.0.0** adds a native-feeling, 120fps, **100% rootless Android 16 Material You 4:3 Split Shade** directly on Display 2 — with zero root scripts, zero background daemons, and zero tampering with Display 0 notifications.
 
 ---
 
 ## Screenshots
 
-| Split Shade — Quick Settings (Page 1) & Media Player | Quick Settings — Swipe Right (Page 2) |
+| Split Shade — Quick Settings (Page 1) & Sliders | Quick Settings — Swipe Right (Page 2) & Media Player |
 | :---: | :---: |
 | ![Split Shade Page 1](docs/screenshots/shade_page1.png) | ![Split Shade Page 2](docs/screenshots/shade_page2.png) |
 
-| Auto-Hidden Top Bar (Zero Clutter While Gaming) | 1-Tap Setup Screen |
+| Rootless Wi-Fi Mini Panel on Display 2 | Retroid-Style Screenshot Selector (Upper / Bottom / Both) |
 | :---: | :---: |
-| ![Auto-Hidden Bar](docs/screenshots/display2_hidden.png) | ![App Setup](docs/screenshots/app_setup.png) |
+| ![Wi-Fi Mini Panel](docs/screenshots/wifi_panel.png) | ![Capture Selector](docs/screenshots/capture_selector.png) |
+
+| Hold Notification: Minimize / Hide / Hide App | 100% Rootless Setup Checklist |
+| :---: | :---: |
+| ![Hold Notification Options](docs/screenshots/notif_hold.png) | ![App Setup](docs/screenshots/app_setup.png) |
 
 ---
 
 ## Features
 
+- **100% Rootless — No Root Script Needed** — Works purely with standard Android permissions and APIs. Never touches Display 0 (`displayId = 0`) windows or system notifications.
 - **Native Android 16 4:3 Split Shade** — Purpose-built 2-column layout optimized for the Retroid Pocket Duo's `1280×960` (`640dp × 480dp`) bottom screen with frosted glass blur (`FLAG_BLUR_BEHIND`).
 - **Dynamic Material You Theme** — Automatically follows your Android 16 system palette (Monochromatic, Dynamic Wallpaper Color, Dark Mode, and Light Mode).
-- **2-Page Swipeable Circled Quick Settings** — Swipe left/right across 16 Retroid & Android toggles with animated pill page indicators:
-  - **Page 1:** Wi-Fi, Bluetooth, Refresh Rate (`120Hz`/`60Hz`), Fan Mode (`Off`/`Quiet`/`Smart`/`Sport`), Performance Mode (`Std`/`Perf`/`High`), Auto-Rotate, Do Not Disturb, Sound/Mute.
-  - **Page 2:** Keep Screen On, Night Light, Battery Saver, Airplane Mode, Screen Focus Lock, Capture (Display 2 Screenshot), Top Bar (System Shade), Handheld Settings.
-- **Dedicated Upper-Right Media Player Card** — Positioned on the upper right above Notifications (matching Android 16's top screen shade), displaying album cover art with a subtle tinted backdrop, song title, artist name, and **Previous / Play-Pause / Next** controls. Automatically hides when nothing is playing so Notifications slide up to fill the right column.
-- **Dual-Panel Brightness & Dual-Screen Volume Sliders** — Iconic Android 16 capsule sliders stacked on the left column for independent **Top Screen** / **Bottom Screen** brightness and **Top Volume** (`STREAM_MUSIC`) / **Bottom Volume** (`secondary_screen_volume_level`).
-- **Rich Interactive Notifications** — Circular app icon badges, relative timestamps, expandable text, large thumbnails, Android 16 BAL-safe tap & action button launching, crimson left/right swipe-to-dismiss reveal, and inline **long-press (hold) options** (**Top Screen**, **App Info**, **Dismiss**, **Done**).
-- **Auto-Hiding Top Horizontal Bar** — Completely disappears when closed so launchers (like CocoonShell) and games remain 100% unobstructed; smoothly reveals only when pulling down from the top edge.
+- **Wi-Fi & Bluetooth In-Shade Mini Panels** — Tapping **Wi-Fi** or **Bluetooth** opens a sleek Material You mini panel right inside the bottom shade showing live connection/paired-device info, with 1-tap buttons to open Android's native Internet Panel / Bluetooth Settings directly on Display 2.
+- **Retroid-Style Rootless Screenshot Selector** — Tapping **Capture** lets you choose **Upper Screen** (`Display 0`), **Bottom Screen** (`Display 2`), or **Both Screens** (stitched vertically just like Retroid's native dual-screen screenshot) via a minimal on-demand `AccessibilityService.takeScreenshot()` — saved directly to `Pictures/Screenshots/`.
+- **2-Page Swipeable Circled Quick Settings** — Swipe left/right across 15 circled icons:
+  - **Page 1:** Wi-Fi (Mini Panel), Bluetooth (Mini Panel), Refresh Rate (`120Hz`/`60Hz`), Fan Mode (`Off`/`Quiet`/`Smart`/`Sport`), Performance Mode (`Std`/`Perf`/`High`), Auto-Rotate, Do Not Disturb, Sound/Mute.
+  - **Page 2:** Keep Screen On, Night Light, Battery Saver, Airplane Mode (opens Airplane Settings on Display 2), Screen Focus Lock, Capture (Upper / Bottom / Both Selector), Handheld Settings.
+- **Dedicated Upper-Right Media Player Card** — Positioned on the upper right above Notifications, displaying album cover art with a subtle tinted backdrop, song title, artist name, and **Previous / Play-Pause / Next** controls. Automatically hides when nothing is playing so Notifications slide up to fill the column.
+- **Dual-Panel Brightness & Dual-Screen Volume Sliders** — Iconic Android 16 capsule sliders stacked on the left column for independent **Top Screen** / **Bottom Screen** brightness (both 100% rootless!) and **Top Volume** (`STREAM_MUSIC`) / **Bottom Volume** (`secondary_screen_volume_level`).
+- **Rich Interactive Notifications (Display 2 Local Safe)** — Circular app icon badges, relative timestamps, expandable text, large thumbnails, Android 16 BAL-safe tap & action launching, crimson **left/right swipe-to-dismiss** (rootless), and **long-press (hold) inline options**:
+  - **Minimize / Expand** — Collapse noisy cards to a compact 1-line strip on Display 2.
+  - **Hide** — Hide a single notification on Display 2 only (Display 0 stays completely untouched).
+  - **Hide App** — Mute an app's notifications on Display 2 only (persisted locally; restore anytime via the **`Hidden (N)`** button in the header).
+  - **App Info** & **Dismiss**.
+- **Auto-Hiding Top Horizontal Bar** — Completely invisible when closed so launchers and games remain 100% unobstructed; smoothly reveals only when pulling down from the top edge.
 - **120fps Velocity-Tracked Animations** — Hardware-layered 1:1 pull-down & pull-up tracking with Material 3 Emphasized Decelerate physics.
-- **No Magisk / `su` Required** — Embeds a root helper script designed for Retroid's built-in **Handheld Settings → Advanced → Run script as Root** feature, starting an allowlisted localhost root bridge (`127.0.0.1:47291`) and `fts_ts_sec` top-edge swipe watcher.
 
 ---
 
@@ -63,34 +74,28 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 
 ### 1. Download & Install the APK
 1. Download the latest signed APK from [**Releases**](https://github.com/aziib/RetroidPocketDuoSecondScreenStatusBar/releases/latest).
-2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v1.0.4.apk`).
+2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v2.0.0.apk`).
 
-### 2. Recommended 1-Tap Setup (via Retroid Handheld Settings)
-Stock Retroid firmware does not ship a `su` binary, so this app integrates directly with Retroid's built-in **Run script as Root**:
-
+### 2. Rootless Setup (No Root Script!)
 1. Launch **RP Duo Sec StatusBar**.
-2. Tap **1. Save Script & Open Handheld Settings (Run as Root)**.
-   - This automatically exports the embedded `rpduo_sec_statusbar.sh` script to `Download/rpduo_sec_statusbar.sh` and opens **Handheld Settings**.
-3. In Handheld Settings, navigate to **Advanced → Run script as Root** and pick **`Download/rpduo_sec_statusbar.sh`**.
-4. The script will automatically:
-   - Grant `SYSTEM_ALERT_WINDOW`, `WRITE_SETTINGS`, `POST_NOTIFICATIONS`, `BLUETOOTH_CONNECT`, and safely append `SecNotificationListener` (preserving existing listeners like CocoonShell).
-   - Start the allowlisted root bridge daemon (`127.0.0.1:47291`) for per-panel brightness and hardware Quick Settings toggles.
-   - Start the `fts_ts_sec` Display 2 top-edge swipe watcher (works even over fullscreen games).
-   - Launch the Display 2 status bar service automatically.
+2. Grant the standard permissions using the buttons in the app:
+   - **1. Overlay Permission** (required to draw the status bar and shade on Display 2)
+   - **2. Notification Access** (required to mirror notifications, swipe-to-dismiss, and Media Player controls)
+   - **3. Modify Settings** (for Top Screen brightness & Auto-Rotate)
+3. *(Optional)* Grant **DND Access** for 1-tap Do Not Disturb, and tap **Enable Screenshot Capture Service** → turn on **RP Duo Sec Screenshot** in Accessibility Settings to unlock rootless **Upper / Bottom / Both** screenshots.
+4. Tap **Start Bar** — swipe down from the top edge of Display 2 anytime!
 
-> **Tip:** After a reboot, re-run `Download/rpduo_sec_statusbar.sh` via **Handheld Settings → Advanced → Run script as Root** to reconnect the root bridge and top-edge hardware swipe watcher (the overlay itself auto-starts on boot via `BootReceiver`).
+> **Optional 1-Time ADB Command (Direct OEM Hardware Toggles):**  
+> Without ADB, **Fan / Perf / Refresh Rate / Night Light / Battery Saver / Bottom Volume** gracefully fall back to opening the relevant Android/Handheld Settings screen on Display 2. If you want direct 1-tap toggling for those Retroid OEM keys (persists across reboots, still 100% rootless), run once from a PC:
+> ```bash
+> adb shell pm grant com.rpduo.secstatusbar android.permission.WRITE_SECURE_SETTINGS
+> ```
 
-### 3. Manual Setup (Without Root Script)
-If you prefer not to run the root script:
-1. Tap **Overlay Permission** and **Notification Access** in the app and grant both manually.
-2. Tap **Start Bar**.
-3. Most UI features (pull-down shade, notifications, media player card, sound mute) work without root; per-panel sysfs brightness and privileged toggles (Wi-Fi/BT/DND/Battery Saver/Screenshot) require the root bridge.
-
-### 4. Gestures
+### 3. Gestures
 - **Open Shade:** Swipe down from the top edge of the bottom screen (Display 2).
 - **More Quick Settings:** Swipe left/right on the circled Quick Settings icons to switch between Page 1 and Page 2.
 - **Dismiss Notification:** Swipe any clearable notification card left or right.
-- **Notification Options (Hold):** Press and hold any notification card to open inline **Top Screen**, **App Info**, and **Dismiss** options.
+- **Minimize / Hide / Hide App (Hold):** Press and hold any notification card to open inline **Minimize**, **Hide**, **Hide App**, **App Info**, and **Dismiss** controls. Tap **Hidden (N)** in the header anytime to restore hidden items.
 - **Close Shade:** Swipe up on the bottom drag handle pill, or tap the dimmed area below the shade.
 
 ---

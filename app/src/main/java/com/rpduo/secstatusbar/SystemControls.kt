@@ -1,0 +1,185 @@
+package com.rpduo.secstatusbar
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import java.io.File
+
+/**
+ * Pure rootless hardware & settings helper for Retroid Pocket Duo (Android 16).
+ * Uses only official Android APIs (and optional one-time WRITE_SECURE_SETTINGS when granted).
+ * Never requires `su`, a root script, or a background daemon.
+ */
+object SystemControls {
+    const val ACTION_OPEN_SHADE = "com.rpduo.secstatusbar.ACTION_OPEN_SHADE"
+    const val TARGET_DISPLAY_ID = 2
+
+    private fun readPanelMaxBacklight(panelIndex: Int): Int {
+        val fallback = if (panelIndex == 0) 8191 else 3445
+        return try {
+            File("/sys/class/backlight/panel${panelIndex}-backlight/max_brightness")
+                .readText().trim().toIntOrNull()?.takeIf { it > 0 } ?: fallback
+        } catch (_: Throwable) {
+            fallback
+        }
+    }
+
+    /**
+     * Backlight sysfs nodes are world-readable (-rw-r--r--), so reading requires zero root.
+     */
+    fun readPanelBacklight(panelIndex: Int): Float? {
+        return try {
+            val maxVal = readPanelMaxBacklight(panelIndex).toFloat()
+            val raw = File("/sys/class/backlight/panel${panelIndex}-backlight/brightness")
+                .readText().trim().toFloatOrNull() ?: return null
+            (raw / maxVal).coerceIn(0f, 1f)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Sets Top Screen brightness (panelIndex = 0) via standard WRITE_SETTINGS.
+     * Bottom Screen brightness (panelIndex = 1) is driven directly on Display 2 via
+     * WindowManager.LayoutParams.screenBrightness in SecStatusBarService.
+     */
+    fun setTopScreenBrightness(context: Context, normalized: Float): Boolean {
+        val clamped = normalized.coerceIn(0.02f, 1.0f)
+        if (!Settings.System.canWrite(context)) return false
+        return try {
+            val lvl = (clamped * 255f).toInt().coerceIn(4, 255)
+            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, lvl)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun setAutoRotate(context: Context, enabled: Boolean): Boolean {
+        return tryPutSystemInt(context, Settings.System.ACCELEROMETER_ROTATION, if (enabled) 1 else 0)
+    }
+
+    fun setRefreshRate(context: Context, hz: Int): Boolean {
+        val target = if (hz >= 120) 120f else 60f
+        return try {
+            val a = Settings.System.putFloat(context.contentResolver, "min_refresh_rate", target)
+            val b = Settings.System.putFloat(context.contentResolver, "peak_refresh_rate", target)
+            a && b
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun setFanMode(context: Context, mode: Int): Boolean {
+        val ok = tryPutSystemInt(context, "fan_mode", mode)
+        if (ok) {
+            try {
+                context.sendBroadcast(Intent("settings.notify.update.fan.ui.action"))
+            } catch (_: Throwable) {
+            }
+        }
+        return ok
+    }
+
+    fun setPerformanceMode(context: Context, mode: Int): Boolean {
+        return tryPutSystemInt(context, "performance_mode", mode)
+    }
+
+    fun setKeepScreenOn(context: Context, enabled: Boolean): Boolean {
+        return tryPutSystemInt(context, "keep_screen_on", if (enabled) 1 else 0)
+    }
+
+    fun setFocusLock(context: Context, enabled: Boolean): Boolean {
+        val v = if (enabled) 1 else 0
+        val ok1 = tryPutSystemInt(context, "screen_focus_lock", v)
+        val ok2 = tryPutSystemInt(context, "enable_system_key_focus_lock", v)
+        return ok1 || ok2
+    }
+
+    fun setNightLight(context: Context, enabled: Boolean): Boolean {
+        return try {
+            Settings.Secure.putInt(context.contentResolver, "night_display_activated", if (enabled) 1 else 0)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun setBatterySaver(context: Context, enabled: Boolean): Boolean {
+        return try {
+            Settings.Global.putInt(context.contentResolver, "low_power", if (enabled) 1 else 0)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun readSecondaryVolume(context: Context, maxVol: Int, isHeadphones: Boolean): Int {
+        val primaryKey = if (isHeadphones) "secondary_screen_volume_level_for_headphones" else "secondary_screen_volume_level"
+        val v = try {
+            Settings.System.getInt(context.contentResolver, primaryKey, -1)
+        } catch (_: Throwable) {
+            -1
+        }
+        if (v >= 0) return v.coerceIn(0, maxVol)
+        return try {
+            Settings.System.getInt(context.contentResolver, "secondary_screen_volume_level", maxVol / 2)
+                .coerceIn(0, maxVol)
+        } catch (_: Throwable) {
+            maxVol / 2
+        }
+    }
+
+    fun setSecondaryVolume(context: Context, level: Int, maxVol: Int, isHeadphones: Boolean): Boolean {
+        val clamped = level.coerceIn(0, maxVol)
+        val key = if (isHeadphones) "secondary_screen_volume_level_for_headphones" else "secondary_screen_volume_level"
+        return tryPutSystemInt(context, key, clamped)
+    }
+
+    fun hasWriteSecureSettings(context: Context): Boolean {
+        return context.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    fun isScreenshotServiceEnabled(context: Context): Boolean {
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ).orEmpty()
+        return enabled.contains(SecScreenshotService::class.java.name) ||
+            enabled.contains("${context.packageName}/.SecScreenshotService")
+    }
+
+    private fun tryPutSystemInt(context: Context, key: String, value: Int): Boolean {
+        return try {
+            Settings.System.putInt(context.contentResolver, key, value)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun openHandheldSettings(context: Context): Boolean {
+        val candidates = listOf(
+            Intent().apply {
+                component = ComponentName(
+                    "com.rp.settings",
+                    "com.ro.settings.activity.MainSettingsActivity"
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent("com.android.settings.action.EXTRA_SETTINGS").apply {
+                `package` = "com.rp.settings"
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (intent in candidates) {
+            try {
+                context.startActivity(intent)
+                return true
+            } catch (_: Throwable) {
+            }
+        }
+        return false
+    }
+}

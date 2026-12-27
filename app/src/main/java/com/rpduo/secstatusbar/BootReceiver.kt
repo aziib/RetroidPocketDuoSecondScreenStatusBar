@@ -9,11 +9,8 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (!Settings.canDrawOverlays(context)) return
         when (intent.action) {
-            Intent.ACTION_BOOT_COMPLETED,
-            RootShell.ACTION_ROOT_READY -> {
-                safeStartService(context, openShade = false)
-            }
-            RootShell.ACTION_OPEN_SHADE -> {
+            Intent.ACTION_BOOT_COMPLETED -> safeStartService(context, openShade = false)
+            SystemControls.ACTION_OPEN_SHADE -> {
                 if (!SecStatusBarService.isRunning) {
                     safeStartService(context, openShade = true)
                 }
@@ -28,8 +25,7 @@ class BootReceiver : BroadcastReceiver() {
         try {
             context.startForegroundService(serviceIntent)
         } catch (_: Throwable) {
-            // Android 16 may block FGS start from a background broadcast before the
-            // NotificationListenerService binds; SecNotificationListener will auto-start it.
+            // SecNotificationListener auto-starts the FGS once system-bound.
         }
     }
 }

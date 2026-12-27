@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">RP Duo Sec StatusBar</string>
+    <string name="screenshot_service_label">RP Duo Screenshot Capture</string>
+    <string name="screenshot_service_desc">Used strictly on-demand when you tap Capture in the Display 2 shade to take Upper, Bottom, or Both screen screenshots without root.</string>
 </resources>

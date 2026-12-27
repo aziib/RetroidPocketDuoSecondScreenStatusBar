@@ -31,6 +31,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Display
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -53,8 +54,10 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Native Android 16 Material You Status Bar & 4:3 Split Quick Settings + Notifications Shade
+ * 100% Rootless Native Android 16 Material You Status Bar & 4:3 Split Quick Settings + Notifications Shade
  * for the Retroid Pocket Duo secondary display (Display 2: 1280x960 @ 320dpi = 640dp x 480dp).
+ *
+ * Strictly confined to Display 2 — never creates windows on Display 0 or tampers with Display 0 notifications.
  */
 class SecStatusBarService : Service(), SecNotificationListener.Listener {
 
@@ -62,8 +65,10 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         private const val CHANNEL_ID = "rpduo_sec_statusbar_min"
         private const val OLD_CHANNEL_ID = "rpduo_sec_statusbar"
         private const val NOTIF_ID = 1002
-        private const val TARGET_DISPLAY_ID = 2
+        private const val TARGET_DISPLAY_ID = SystemControls.TARGET_DISPLAY_ID
         private const val BAR_HEIGHT_DP = 24f // 48px @ 320dpi (matches NavigationBar2)
+        private const val PREFS_NOTIF = "rpduo_notif_prefs"
+        private const val KEY_MUTED_PACKAGES = "muted_packages"
         const val EXTRA_OPEN_SHADE = "open_shade"
 
         @Volatile
@@ -103,7 +108,10 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     private var shadeClockText: TextView? = null
     private var shadeDateText: TextView? = null
     private var shadeHeaderBatteryText: TextView? = null
-    private var shadeRootDot: View? = null
+    private var shadeHeaderBatteryIcon: ImageView? = null
+
+    // In-shade mini popup overlay (Wi-Fi panel, Bluetooth panel, Screenshot selector, Hidden viewer)
+    private var miniPopupOverlay: FrameLayout? = null
 
     // Quick Settings + Media Player + Brightness & Volume Sliders
     private var qsCardContainer: LinearLayout? = null
@@ -117,8 +125,14 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
 
     // Notifications column
     private var notifCountBadge: TextView? = null
+    private var hiddenNotifBtn: TextView? = null
     private var clearAllBtn: TextView? = null
     private var notifListContainer: LinearLayout? = null
+
+    // Display 2 local-only notification state (NEVER alters Display 0)
+    private val minimizedNotifKeys = LinkedHashSet<String>()
+    private val hiddenNotifKeys = LinkedHashSet<String>()
+    private val mutedPackages = LinkedHashSet<String>()
 
     // Animation & drag state
     private var shadeOpen = false
@@ -141,7 +155,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     private var stateBatterySaver = false
     private var stateAirplane = false
     private var stateFocusLock = false
-    private var stateRootConnected = false
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -166,17 +179,12 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
 
     private val shadeTriggerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                RootShell.ACTION_OPEN_SHADE -> {
-                    mainHandler.post {
-                        if (!shadeOpen) {
-                            syncHardwareStatesAsync()
-                            animateShadeTo(open = true, velocityY = 0f)
-                        }
+            if (intent?.action == SystemControls.ACTION_OPEN_SHADE) {
+                mainHandler.post {
+                    if (!shadeOpen) {
+                        syncHardwareStatesAsync()
+                        animateShadeTo(open = true, velocityY = 0f)
                     }
-                }
-                RootShell.ACTION_ROOT_READY -> {
-                    mainHandler.post { syncHardwareStatesAsync() }
                 }
             }
         }
@@ -202,15 +210,12 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
-        RootShell.stageInternalDaemonScript(this)
+        loadMutedPackages()
         startForeground(NOTIF_ID, buildForegroundNotification())
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         registerReceiver(configReceiver, IntentFilter(Intent.ACTION_CONFIGURATION_CHANGED))
 
-        val triggerFilter = IntentFilter().apply {
-            addAction(RootShell.ACTION_OPEN_SHADE)
-            addAction(RootShell.ACTION_ROOT_READY)
-        }
+        val triggerFilter = IntentFilter(SystemControls.ACTION_OPEN_SHADE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(shadeTriggerReceiver, triggerFilter, Context.RECEIVER_EXPORTED)
         } else {
@@ -235,6 +240,18 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         detachViews()
         bgExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun loadMutedPackages() {
+        val prefs = getSharedPreferences(PREFS_NOTIF, Context.MODE_PRIVATE)
+        val saved = prefs.getStringSet(KEY_MUTED_PACKAGES, emptySet()).orEmpty()
+        mutedPackages.clear()
+        mutedPackages.addAll(saved)
+    }
+
+    private fun saveMutedPackages() {
+        val prefs = getSharedPreferences(PREFS_NOTIF, Context.MODE_PRIVATE)
+        prefs.edit().putStringSet(KEY_MUTED_PACKAGES, HashSet(mutedPackages)).apply()
     }
 
     private fun buildForegroundNotification(): Notification {
@@ -318,7 +335,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         }
         shadeClockText?.setTextColor(palette.textPrimary)
         shadeDateText?.setTextColor(palette.textSecondary)
-        shadeHeaderBatteryText?.setTextColor(palette.textSecondary)
+        shadeHeaderBatteryText?.setTextColor(palette.textPrimary)
         qsCarousel?.applyPalette(palette)
         mediaPlayerCard?.applyPalette(palette)
         bottomBrightnessSlider?.applyPalette(palette)
@@ -411,8 +428,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
 
     /**
      * Drives Display 2's DisplayPowerController directly via WindowManager.LayoutParams.screenBrightness
-     * on our persistent Display 2 overlay windows, so the Bottom Screen brightness slider works
-     * smoothly at 120fps even without the root bridge running.
+     * on our persistent Display 2 overlay windows — 100% rootless and smooth at 120fps.
      */
     private fun applyDisplay2WindowBrightness(normalized: Float) {
         val wm = secWm ?: return
@@ -440,7 +456,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     @SuppressLint("ClickableViewAccessibility")
     private fun buildAndAddBar(ctx: Context, wm: WindowManager) {
         val barHeightPx = ShadeUi.dp(ctx, BAR_HEIGHT_DP)
-        // Outer touch receiver stays transparent so closed screen is 100% clean
         val container = FrameLayout(ctx).apply {
             setBackgroundColor(Color.TRANSPARENT)
         }
@@ -520,7 +535,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
-        // Subtle pill handle indicator at bottom center of status bar
         val pill = View(ctx).apply {
             background = GradientDrawable().apply {
                 setColor(Color.argb(120, 255, 255, 255))
@@ -559,9 +573,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     vt?.recycle()
                     vt = VelocityTracker.obtain()
                     vt?.addMovement(ev)
-                    // Reveal the horizontal status bar immediately when touching top edge to open
                     showTopBarBriefly(autoHideAfterMs = null)
-                    // Non-blocking background sync so frame 0 has ZERO stutter
                     syncHardwareStatesAsync()
                     true
                 }
@@ -672,10 +684,10 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             isClickable = true
         }
 
-        // 1. Header Bar: Clock + Date on left; status + Settings/App circle buttons on right
+        // 1. Header Bar
         panel.addView(buildShadeHeader(ctx))
 
-        // 2. 4:3 Split Body: Left = Swipable Circled QS + Pill Brightness Sliders, Right = Notifications
+        // 2. 4:3 Split Body: Left = Swipable Circled QS + Dual Brightness + Dual Volume, Right = Media + Notifications
         val splitBody = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             weightSum = 1f
@@ -688,7 +700,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             }
         }
 
-        // LEFT COLUMN (47.5% width): Quick Settings Paged Circles + Dual Brightness + Dual Volume Sliders
+        // LEFT COLUMN (47.5% width)
         val leftCol = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.475f).apply {
@@ -718,7 +730,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         qsCard.addView(carousel)
         leftCol.addView(qsCard)
 
-        // Spacer gently balances sliders below Quick Settings
         leftCol.addView(View(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
         })
@@ -732,7 +743,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             iconRes = R.drawable.ic_brightness,
             minValue = 0.02f
         ) { frac ->
-            RootShell.setPanelBacklight(0, frac, this)
+            SystemControls.setTopScreenBrightness(this, frac)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, sliderH).apply {
                 topMargin = ShadeUi.dp(ctx, 6f)
@@ -749,7 +760,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             minValue = 0.02f
         ) { frac ->
             applyDisplay2WindowBrightness(frac)
-            RootShell.setPanelBacklight(1, frac, this)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, sliderH).apply {
                 topMargin = ShadeUi.dp(ctx, 6f)
@@ -801,7 +811,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.525f)
         }
 
-        // Media Player Card on UPPER RIGHT above Notifications — hides automatically when no music plays
         val mediaCard = NativeMediaPlayerCard(
             context = ctx,
             palette = palette,
@@ -872,6 +881,33 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         })
 
+        // Display 2 local Hidden / Muted viewer pill
+        hiddenNotifBtn = TextView(ctx).apply {
+            text = "Hidden"
+            textSize = 10.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(palette.textSecondary)
+            background = GradientDrawable().apply {
+                setColor(palette.tileInactiveBg)
+                cornerRadius = ShadeUi.dpF(ctx, 14f)
+            }
+            val ph = ShadeUi.dp(ctx, 10f)
+            val pv = ShadeUi.dp(ctx, 4.5f)
+            setPadding(ph, pv, ph, pv)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = ShadeUi.dp(ctx, 6f)
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                showHiddenNotificationsPopup()
+            }
+        }
+        notifHeader.addView(hiddenNotifBtn)
+
         clearAllBtn = TextView(ctx).apply {
             text = "Clear all"
             textSize = 11f
@@ -923,7 +959,19 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         )
         panel.translationY = -panelHeightPx.toFloat()
 
-        // Start NOT_TOUCHABLE and without blur so hidden shade has zero overhead or Display 0 impact
+        // 4. In-shade Mini Popup Overlay container (Wi-Fi / Bluetooth / Screenshot Selector / Hidden Viewer)
+        val popupLayer = FrameLayout(ctx).apply {
+            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener { dismissMiniPopup() }
+        }
+        miniPopupOverlay = popupLayer
+        root.addView(
+            popupLayer,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
         val params = baseOverlayParams(secDisplayHeight, focusable = false, touchable = false, blurBehind = false)
         shadeTouchable = false
         shadeRoot = root
@@ -965,8 +1013,8 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         })
 
-        // Root bridge live indicator pill (tapping opens MainActivity setup)
-        val rootPill = LinearLayout(ctx).apply {
+        // Clean battery pill (tapping opens MainActivity setup on Display 2)
+        val batteryPill = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
@@ -987,24 +1035,21 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 launchActivityOnDisplay(Intent(this@SecStatusBarService, MainActivity::class.java), TARGET_DISPLAY_ID)
             }
         }
-        val dotSz = ShadeUi.dp(ctx, 7f)
-        shadeRootDot = View(ctx).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#FFAB91"))
-            }
-            layoutParams = LinearLayout.LayoutParams(dotSz, dotSz).apply {
-                marginEnd = ShadeUi.dp(ctx, 6f)
+        val batIconSz = ShadeUi.dp(ctx, 14f)
+        shadeHeaderBatteryIcon = ImageView(ctx).apply {
+            setImageDrawable(ctx.getDrawable(R.drawable.ic_battery)?.mutate()?.apply { setTint(palette.textPrimary) })
+            layoutParams = LinearLayout.LayoutParams(batIconSz, batIconSz).apply {
+                marginEnd = ShadeUi.dp(ctx, 4f)
             }
         }
-        rootPill.addView(shadeRootDot)
+        batteryPill.addView(shadeHeaderBatteryIcon)
         shadeHeaderBatteryText = TextView(ctx).apply {
             textSize = 11f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(palette.textPrimary)
         }
-        rootPill.addView(shadeHeaderBatteryText)
-        header.addView(rootPill)
+        batteryPill.addView(shadeHeaderBatteryText)
+        header.addView(batteryPill)
 
         // Settings circular icon button
         header.addView(makeHeaderCircleButton(ctx, R.drawable.ic_settings) {
@@ -1035,11 +1080,475 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         }
     }
 
+    // ==================== IN-SHADE MINI POPUP OVERLAYS (100% ROOTLESS, DISPLAY 2 ONLY) ====================
+
+    private fun dismissMiniPopup() {
+        val overlay = miniPopupOverlay ?: return
+        if (overlay.visibility == View.VISIBLE) {
+            overlay.removeAllViews()
+            overlay.visibility = View.GONE
+        }
+    }
+
+    private fun showMiniPopupCard(
+        iconRes: Int,
+        title: String,
+        subtitle: String,
+        buildBody: (Context, LinearLayout) -> Unit
+    ) {
+        val ctx = secContext ?: return
+        val overlay = miniPopupOverlay ?: return
+        overlay.removeAllViews()
+
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(palette.shadeSurface)
+                cornerRadius = ShadeUi.dpF(ctx, 24f)
+                setStroke(ShadeUi.dp(ctx, 1f), palette.outlineSubtle)
+            }
+            val pad = ShadeUi.dp(ctx, 16f)
+            setPadding(pad, pad, pad, pad)
+            isClickable = true // consume taps inside card so scrim doesn't dismiss
+            elevation = ShadeUi.dpF(ctx, 10f)
+        }
+
+        // Header row
+        val hdr = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = ShadeUi.dp(ctx, 12f)
+            }
+        }
+        val iconWrap = FrameLayout(ctx).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.tileActiveBg)
+            }
+            val sz = ShadeUi.dp(ctx, 36f)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                marginEnd = ShadeUi.dp(ctx, 10f)
+            }
+        }
+        iconWrap.addView(ImageView(ctx).apply {
+            setImageDrawable(ctx.getDrawable(iconRes)?.mutate()?.apply { setTint(palette.tileActiveIcon) })
+            val isz = ShadeUi.dp(ctx, 19f)
+            layoutParams = FrameLayout.LayoutParams(isz, isz, Gravity.CENTER)
+        })
+        hdr.addView(iconWrap)
+
+        val titleCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(ctx).apply {
+            text = title
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(palette.textPrimary)
+        })
+        titleCol.addView(TextView(ctx).apply {
+            text = subtitle
+            textSize = 11.5f
+            setTextColor(palette.textSecondary)
+        })
+        hdr.addView(titleCol)
+
+        hdr.addView(TextView(ctx).apply {
+            text = "Close"
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(palette.textPrimary)
+            background = GradientDrawable().apply {
+                setColor(palette.tileInactiveBg)
+                cornerRadius = ShadeUi.dpF(ctx, 14f)
+            }
+            val ph = ShadeUi.dp(ctx, 12f)
+            val pv = ShadeUi.dp(ctx, 6f)
+            setPadding(ph, pv, ph, pv)
+            setOnClickListener { dismissMiniPopup() }
+        })
+        card.addView(hdr)
+
+        buildBody(ctx, card)
+
+        val cardW = (secDisplayWidth * 0.62f).roundToInt().coerceAtMost(ShadeUi.dp(ctx, 410f))
+        overlay.addView(
+            card,
+            FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        )
+        overlay.alpha = 0f
+        overlay.visibility = View.VISIBLE
+        overlay.animate().alpha(1f).setDuration(150L).start()
+    }
+
+    private fun makePopupActionButton(
+        ctx: Context,
+        label: String,
+        sublabel: String? = null,
+        primary: Boolean = false,
+        onClick: () -> Unit
+    ): LinearLayout {
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(if (primary) palette.tileActiveBg else palette.cardSurface)
+                cornerRadius = ShadeUi.dpF(ctx, 16f)
+                if (!primary) setStroke(ShadeUi.dp(ctx, 0.75f), palette.outlineSubtle)
+            }
+            val ph = ShadeUi.dp(ctx, 14f)
+            val pv = ShadeUi.dp(ctx, 10f)
+            setPadding(ph, pv, ph, pv)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = ShadeUi.dp(ctx, 8f)
+            }
+            addView(TextView(ctx).apply {
+                text = label
+                textSize = 13f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(if (primary) palette.tileActiveIcon else palette.textPrimary)
+            })
+            if (!sublabel.isNullOrBlank()) {
+                addView(TextView(ctx).apply {
+                    text = sublabel
+                    textSize = 11f
+                    setTextColor(if (primary) palette.tileActiveIcon else palette.textSecondary)
+                    alpha = if (primary) 0.85f else 1f
+                })
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
+        }
+    }
+
+    private fun showWifiMiniPanel() {
+        val connected = isWifiConnected()
+        val ssid = try {
+            @Suppress("DEPRECATION")
+            val raw = applicationContext.getSystemService(WifiManager::class.java)?.connectionInfo?.ssid
+            if (!raw.isNullOrBlank() && raw != "<unknown ssid>") raw.trim('"') else null
+        } catch (_: Throwable) {
+            null
+        }
+        val statusLine = when {
+            connected && ssid != null -> "Connected to $ssid"
+            connected -> "Connected to Wi-Fi"
+            stateWifi -> "Wi-Fi is on • Not connected"
+            else -> "Wi-Fi is turned off"
+        }
+        showMiniPopupCard(
+            iconRes = if (stateWifi) R.drawable.ic_wifi else R.drawable.ic_wifi_off,
+            title = "Wi-Fi",
+            subtitle = statusLine
+        ) { ctx, body ->
+            body.addView(
+                makePopupActionButton(
+                    ctx,
+                    label = "Open Internet Panel",
+                    sublabel = "Toggle Wi-Fi & switch networks on Bottom Screen",
+                    primary = true
+                ) {
+                    dismissMiniPopup()
+                    animateShadeTo(open = false, velocityY = 0f)
+                    val panelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                    } else {
+                        Intent(Settings.ACTION_WIFI_SETTINGS)
+                    }
+                    launchActivityOnDisplay(panelIntent, TARGET_DISPLAY_ID)
+                }
+            )
+            body.addView(
+                makePopupActionButton(
+                    ctx,
+                    label = "Wi-Fi Settings",
+                    sublabel = "Full Android Wi-Fi settings on Bottom Screen",
+                    primary = false
+                ) {
+                    dismissMiniPopup()
+                    animateShadeTo(open = false, velocityY = 0f)
+                    launchActivityOnDisplay(Intent(Settings.ACTION_WIFI_SETTINGS), TARGET_DISPLAY_ID)
+                }
+            )
+        }
+    }
+
+    private fun showBluetoothMiniPanel() {
+        val pairedNames = try {
+            val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+            @Suppress("MissingPermission")
+            adapter?.bondedDevices?.mapNotNull { it.name?.takeIf { n -> n.isNotBlank() } }?.take(5).orEmpty()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val subtitle = when {
+            !stateBt -> "Bluetooth is turned off"
+            pairedNames.isNotEmpty() -> "On • ${pairedNames.size} paired device(s)"
+            else -> "Bluetooth is on"
+        }
+        showMiniPopupCard(
+            iconRes = R.drawable.ic_bluetooth,
+            title = "Bluetooth",
+            subtitle = subtitle
+        ) { ctx, body ->
+            if (pairedNames.isNotEmpty()) {
+                val listBox = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = GradientDrawable().apply {
+                        setColor(palette.cardSurface)
+                        cornerRadius = ShadeUi.dpF(ctx, 14f)
+                        setStroke(ShadeUi.dp(ctx, 0.75f), palette.outlineSubtle)
+                    }
+                    val p = ShadeUi.dp(ctx, 10f)
+                    setPadding(p, ShadeUi.dp(ctx, 8f), p, ShadeUi.dp(ctx, 8f))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        bottomMargin = ShadeUi.dp(ctx, 10f)
+                    }
+                }
+                listBox.addView(TextView(ctx).apply {
+                    text = "Paired devices"
+                    textSize = 10.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(palette.textSecondary)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = ShadeUi.dp(ctx, 4f) }
+                })
+                pairedNames.forEach { devName ->
+                    listBox.addView(TextView(ctx).apply {
+                        text = "• $devName"
+                        textSize = 12f
+                        setTextColor(palette.textPrimary)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, ShadeUi.dp(ctx, 2f), 0, ShadeUi.dp(ctx, 2f))
+                    })
+                }
+                body.addView(listBox)
+            }
+
+            body.addView(
+                makePopupActionButton(
+                    ctx,
+                    label = "Open Bluetooth Panel",
+                    sublabel = "Toggle Bluetooth & connect devices on Bottom Screen",
+                    primary = true
+                ) {
+                    dismissMiniPopup()
+                    animateShadeTo(open = false, velocityY = 0f)
+                    launchActivityOnDisplay(Intent(Settings.ACTION_BLUETOOTH_SETTINGS), TARGET_DISPLAY_ID)
+                }
+            )
+        }
+    }
+
+    private fun showScreenshotSelectorPopup() {
+        val serviceReady = SecScreenshotService.isConnected
+        showMiniPopupCard(
+            iconRes = R.drawable.ic_screenshot,
+            title = "Capture Screenshot",
+            subtitle = if (serviceReady) "Choose which screen to capture (rootless)" else "Enable RP Duo Sec Screenshot once to capture"
+        ) { ctx, body ->
+            if (!serviceReady) {
+                body.addView(
+                    makePopupActionButton(
+                        ctx,
+                        label = "Enable Screenshot Capture Service",
+                        sublabel = "Opens Accessibility Settings → turn on RP Duo Sec Screenshot",
+                        primary = true
+                    ) {
+                        dismissMiniPopup()
+                        animateShadeTo(open = false, velocityY = 0f)
+                        launchActivityOnDisplay(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), TARGET_DISPLAY_ID)
+                    }
+                )
+            }
+
+            fun triggerCapture(target: SecScreenshotService.CaptureTarget) {
+                if (!SecScreenshotService.isConnected) {
+                    showToast("Enable RP Duo Sec Screenshot in Accessibility Settings first")
+                    return
+                }
+                dismissMiniPopup()
+                animateShadeTo(open = false, velocityY = 0f)
+                mainHandler.postDelayed({
+                    SecScreenshotService.capture(target)
+                }, 320L)
+            }
+
+            body.addView(
+                makePopupActionButton(
+                    ctx,
+                    label = "Upper Screen",
+                    sublabel = "Capture top display (Display 0)",
+                    primary = serviceReady
+                ) { triggerCapture(SecScreenshotService.CaptureTarget.TOP) }
+            )
+            body.addView(
+                makePopupActionButton(
+                    ctx,
+                    label = "Bottom Screen",
+                    sublabel = "Capture bottom display (Display 2)",
+                    primary = false
+                ) { triggerCapture(SecScreenshotService.CaptureTarget.BOTTOM) }
+            )
+            body.addView(
+                makePopupActionButton(
+                    ctx,
+                    label = "Both Screens",
+                    sublabel = "Capture Upper + Bottom stitched together",
+                    primary = false
+                ) { triggerCapture(SecScreenshotService.CaptureTarget.BOTH) }
+            )
+        }
+    }
+
+    private fun showHiddenNotificationsPopup() {
+        val allItems = SecNotificationListener.latestItems
+        val hiddenItems = allItems.filter { it.key in hiddenNotifKeys }
+        val mutedList = mutedPackages.toList()
+        showMiniPopupCard(
+            iconRes = R.drawable.ic_notifications,
+            title = "Hidden on Bottom Screen",
+            subtitle = "Display 0 notifications remain untouched"
+        ) { ctx, body ->
+            val scroll = ScrollView(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    ShadeUi.dp(ctx, 180f)
+                ).apply {
+                    bottomMargin = ShadeUi.dp(ctx, 10f)
+                }
+            }
+            val list = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+
+            if (hiddenItems.isEmpty() && mutedList.isEmpty()) {
+                list.addView(TextView(ctx).apply {
+                    text = "No hidden notifications or muted apps."
+                    textSize = 12f
+                    setTextColor(palette.textSecondary)
+                    setPadding(0, ShadeUi.dp(ctx, 12f), 0, ShadeUi.dp(ctx, 12f))
+                })
+            } else {
+                hiddenItems.forEach { item ->
+                    list.addView(makeHiddenRow(ctx, "${item.appName}: ${item.title}", "Unhide") {
+                        hiddenNotifKeys.remove(item.key)
+                        onNotificationsChanged(SecNotificationListener.latestItems)
+                        if (hiddenNotifKeys.isEmpty() && mutedPackages.isEmpty()) {
+                            dismissMiniPopup()
+                        } else {
+                            showHiddenNotificationsPopup()
+                        }
+                    })
+                }
+                mutedList.forEach { pkg ->
+                    val label = try {
+                        val ai = packageManager.getApplicationInfo(pkg, 0)
+                        packageManager.getApplicationLabel(ai).toString()
+                    } catch (_: Throwable) {
+                        pkg
+                    }
+                    list.addView(makeHiddenRow(ctx, "Muted App: $label", "Unmute") {
+                        mutedPackages.remove(pkg)
+                        saveMutedPackages()
+                        onNotificationsChanged(SecNotificationListener.latestItems)
+                        if (hiddenNotifKeys.isEmpty() && mutedPackages.isEmpty()) {
+                            dismissMiniPopup()
+                        } else {
+                            showHiddenNotificationsPopup()
+                        }
+                    })
+                }
+            }
+
+            scroll.addView(list)
+            body.addView(scroll)
+
+            if (hiddenItems.isNotEmpty() || mutedList.isNotEmpty()) {
+                body.addView(
+                    makePopupActionButton(
+                        ctx,
+                        label = "Unhide & Unmute All",
+                        primary = true
+                    ) {
+                        hiddenNotifKeys.clear()
+                        mutedPackages.clear()
+                        saveMutedPackages()
+                        onNotificationsChanged(SecNotificationListener.latestItems)
+                        dismissMiniPopup()
+                    }
+                )
+            }
+        }
+    }
+
+    private fun makeHiddenRow(ctx: Context, title: String, actionLabel: String, onAction: () -> Unit): LinearLayout {
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(palette.cardSurface)
+                cornerRadius = ShadeUi.dpF(ctx, 12f)
+            }
+            val p = ShadeUi.dp(ctx, 10f)
+            setPadding(p, ShadeUi.dp(ctx, 7f), p, ShadeUi.dp(ctx, 7f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = ShadeUi.dp(ctx, 6f) }
+
+            addView(TextView(ctx).apply {
+                text = title
+                textSize = 11.5f
+                setTextColor(palette.textPrimary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = ShadeUi.dp(ctx, 8f)
+                }
+            })
+            addView(TextView(ctx).apply {
+                text = actionLabel
+                textSize = 11f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(palette.tileActiveIcon)
+                background = GradientDrawable().apply {
+                    setColor(palette.tileActiveBg)
+                    cornerRadius = ShadeUi.dpF(ctx, 10f)
+                }
+                setPadding(ShadeUi.dp(ctx, 10f), ShadeUi.dp(ctx, 4f), ShadeUi.dp(ctx, 10f), ShadeUi.dp(ctx, 4f))
+                setOnClickListener { onAction() }
+            })
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun buildBottomHandle(ctx: Context): FrameLayout {
         val handlePill = View(ctx).apply {
             background = GradientDrawable().apply {
-                setColor(Color.argb(140, Color.red(palette.textSecondary), Color.green(palette.textSecondary), Color.blue(palette.textSecondary)))
+                setColor(
+                    Color.argb(
+                        140,
+                        Color.red(palette.textSecondary),
+                        Color.green(palette.textSecondary),
+                        Color.blue(palette.textSecondary)
+                    )
+                )
                 cornerRadius = ShadeUi.dpF(ctx, 3f)
             }
         }
@@ -1094,62 +1603,21 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     private fun buildQuickSettingsTiles(ctx: Context): List<CircledQsTileView> {
         tilesById.clear()
         val list = listOf(
-            // === PAGE 1 (8 Circled Icons) ===
-            CircledQsTileView(ctx, "wifi", R.drawable.ic_wifi, "Wi-Fi", "On", stateWifi, palette) { t ->
-                val nextWifi = !stateWifi
-                stateWifi = nextWifi
-                t.updateState(
-                    isActive = nextWifi,
-                    newSubtitle = if (nextWifi) "On" else "Off",
-                    newIconRes = if (nextWifi) R.drawable.ic_wifi else R.drawable.ic_wifi_off
-                )
-                RootShell.sendBridgeCommandAsync("WIFI ${if (nextWifi) "enable" else "disable"}") { res ->
-                    if (res.isFailure) {
-                        // Legacy non-root fallback attempt
-                        var ok = false
-                        try {
-                            @Suppress("DEPRECATION")
-                            ok = applicationContext.getSystemService(WifiManager::class.java)
-                                ?.setWifiEnabled(nextWifi) == true
-                        } catch (_: Throwable) {
-                        }
-                        if (!ok) {
-                            showToast("Run rpduo_sec_statusbar.sh as Root in Handheld Settings for 1-tap Wi-Fi")
-                        }
-                    }
-                    mainHandler.postDelayed({ syncHardwareStatesAsync() }, 650L)
-                }
+            // === PAGE 1 (8 Circled Icons — 100% Rootless) ===
+            CircledQsTileView(ctx, "wifi", R.drawable.ic_wifi, "Wi-Fi", "Panel", stateWifi, palette) {
+                showWifiMiniPanel()
             },
-            CircledQsTileView(ctx, "bt", R.drawable.ic_bluetooth, "Bluetooth", "Off", stateBt, palette) { t ->
-                val nextBt = !stateBt
-                stateBt = nextBt
-                t.updateState(isActive = nextBt, newSubtitle = if (nextBt) "On" else "Off")
-                RootShell.sendBridgeCommandAsync("BT ${if (nextBt) "enable" else "disable"}") { res ->
-                    if (res.isFailure) {
-                        var ok = false
-                        try {
-                            val adapter = getSystemService(BluetoothManager::class.java)?.adapter
-                            @Suppress("DEPRECATION", "MissingPermission")
-                            ok = if (nextBt) adapter?.enable() == true else adapter?.disable() == true
-                        } catch (_: Throwable) {
-                        }
-                        if (!ok) {
-                            showToast("Run rpduo_sec_statusbar.sh as Root in Handheld Settings for 1-tap Bluetooth")
-                        }
-                    }
-                    mainHandler.postDelayed({ syncHardwareStatesAsync() }, 650L)
-                }
+            CircledQsTileView(ctx, "bt", R.drawable.ic_bluetooth, "Bluetooth", "Panel", stateBt, palette) {
+                showBluetoothMiniPanel()
             },
             CircledQsTileView(ctx, "refresh", R.drawable.ic_refresh, "Refresh", "120Hz", stateRefresh120, palette) { t ->
                 val next120 = !stateRefresh120
                 val hz = if (next120) 120 else 60
-                val wrote = RootShell.setRefreshRate(hz, this)
-                if (stateRootConnected || wrote) {
+                if (SystemControls.setRefreshRate(this, hz)) {
                     stateRefresh120 = next120
                     t.updateState(isActive = stateRefresh120, newSubtitle = "${hz}Hz")
                 } else {
                     animateShadeTo(open = false, velocityY = 0f)
-                    showToast("Run root script for 1-tap Refresh Rate (opening Display Settings)")
                     launchActivityOnDisplay(Intent(Settings.ACTION_DISPLAY_SETTINGS), TARGET_DISPLAY_ID)
                 }
             },
@@ -1160,56 +1628,49 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     4 -> 5
                     else -> 0
                 }
-                val wrote = RootShell.setFanMode(nextMode, this)
-                if (stateRootConnected || wrote) {
+                if (SystemControls.setFanMode(this, nextMode)) {
                     stateFanMode = nextMode
                     t.updateState(isActive = stateFanMode != 0, newSubtitle = fanShortLabel(stateFanMode))
                 } else {
                     animateShadeTo(open = false, velocityY = 0f)
-                    showToast("Run root script for 1-tap Fan Mode (opening Handheld Settings)")
-                    RootShell.openHandheldSettings(this)
+                    SystemControls.openHandheldSettings(this)
                 }
             },
             CircledQsTileView(ctx, "perf", R.drawable.ic_speed, "Perf", perfShortLabel(statePerfMode), statePerfMode != 0, palette) { t ->
                 val nextMode = (statePerfMode + 1) % 3
-                val wrote = RootShell.setPerformanceMode(nextMode, this)
-                if (stateRootConnected || wrote) {
+                if (SystemControls.setPerformanceMode(this, nextMode)) {
                     statePerfMode = nextMode
                     t.updateState(isActive = statePerfMode != 0, newSubtitle = perfShortLabel(statePerfMode))
                 } else {
                     animateShadeTo(open = false, velocityY = 0f)
-                    showToast("Run root script for 1-tap Performance Mode (opening Handheld Settings)")
-                    RootShell.openHandheldSettings(this)
+                    SystemControls.openHandheldSettings(this)
                 }
             },
             CircledQsTileView(ctx, "rotate", R.drawable.ic_rotation, "Rotate", "Auto", stateAutoRotate, palette) { t ->
-                stateAutoRotate = !stateAutoRotate
-                RootShell.setAutoRotate(stateAutoRotate, this)
-                t.updateState(isActive = stateAutoRotate, newSubtitle = if (stateAutoRotate) "Auto" else "Locked")
+                val next = !stateAutoRotate
+                if (SystemControls.setAutoRotate(this, next)) {
+                    stateAutoRotate = next
+                    t.updateState(isActive = stateAutoRotate, newSubtitle = if (stateAutoRotate) "Auto" else "Locked")
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    launchActivityOnDisplay(Intent(Settings.ACTION_DISPLAY_SETTINGS), TARGET_DISPLAY_ID)
+                }
             },
             CircledQsTileView(ctx, "dnd", R.drawable.ic_dnd, "DND", "Off", stateDnd, palette) { t ->
                 val nm = getSystemService(NotificationManager::class.java)
-                when {
-                    stateRootConnected -> {
-                        stateDnd = !stateDnd
-                        RootShell.setDoNotDisturb(stateDnd)
-                        t.updateState(isActive = stateDnd, newSubtitle = if (stateDnd) "On" else "Off")
-                    }
-                    nm.isNotificationPolicyAccessGranted -> {
-                        stateDnd = !stateDnd
-                        nm.setInterruptionFilter(
-                            if (stateDnd) NotificationManager.INTERRUPTION_FILTER_PRIORITY
-                            else NotificationManager.INTERRUPTION_FILTER_ALL
-                        )
-                        t.updateState(isActive = stateDnd, newSubtitle = if (stateDnd) "On" else "Off")
-                    }
-                    else -> {
-                        animateShadeTo(open = false, velocityY = 0f)
-                        launchActivityOnDisplay(
-                            Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
-                            TARGET_DISPLAY_ID
-                        )
-                    }
+                if (nm.isNotificationPolicyAccessGranted) {
+                    stateDnd = !stateDnd
+                    nm.setInterruptionFilter(
+                        if (stateDnd) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                        else NotificationManager.INTERRUPTION_FILTER_ALL
+                    )
+                    t.updateState(isActive = stateDnd, newSubtitle = if (stateDnd) "On" else "Off")
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    launchActivityOnDisplay(
+                        Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
+                        TARGET_DISPLAY_ID
+                    )
                 }
             },
             CircledQsTileView(ctx, "sound", R.drawable.ic_volume_on, "Sound", "On", stateSoundOn, palette) { t ->
@@ -1230,23 +1691,20 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 )
             },
 
-            // === PAGE 2 (Swipe right for 8 more Circled Icons!) ===
+            // === PAGE 2 (7 Circled Icons — Top Bar removed as requested) ===
             CircledQsTileView(ctx, "awake", R.drawable.ic_keep_awake, "Awake", "Off", stateKeepAwake, palette) { t ->
                 val next = !stateKeepAwake
-                val wrote = RootShell.setKeepScreenOn(next, this)
-                if (stateRootConnected || wrote) {
+                if (SystemControls.setKeepScreenOn(this, next)) {
                     stateKeepAwake = next
                     t.updateState(isActive = stateKeepAwake, newSubtitle = if (stateKeepAwake) "On" else "Off")
                 } else {
                     animateShadeTo(open = false, velocityY = 0f)
-                    showToast("Run root script for 1-tap Keep Awake (opening Handheld Settings)")
-                    RootShell.openHandheldSettings(this)
+                    SystemControls.openHandheldSettings(this)
                 }
             },
             CircledQsTileView(ctx, "night", R.drawable.ic_night_light, "Night", "Off", stateNightLight, palette) { t ->
                 val next = !stateNightLight
-                val wrote = RootShell.setNightLight(next, this)
-                if (stateRootConnected || wrote) {
+                if (SystemControls.setNightLight(this, next)) {
                     stateNightLight = next
                     t.updateState(isActive = stateNightLight, newSubtitle = if (stateNightLight) "On" else "Off")
                 } else {
@@ -1256,8 +1714,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             },
             CircledQsTileView(ctx, "saver", R.drawable.ic_battery_saver, "Saver", "Off", stateBatterySaver, palette) { t ->
                 val next = !stateBatterySaver
-                val wrote = RootShell.setBatterySaver(next, this)
-                if (stateRootConnected || wrote) {
+                if (SystemControls.setBatterySaver(this, next)) {
                     stateBatterySaver = next
                     t.updateState(isActive = stateBatterySaver, newSubtitle = if (stateBatterySaver) "On" else "Off")
                 } else {
@@ -1265,50 +1722,26 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     launchActivityOnDisplay(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), TARGET_DISPLAY_ID)
                 }
             },
-            CircledQsTileView(ctx, "airplane", R.drawable.ic_airplane, "Airplane", "Off", stateAirplane, palette) { t ->
-                if (stateRootConnected) {
-                    stateAirplane = !stateAirplane
-                    RootShell.setAirplaneMode(stateAirplane)
-                    t.updateState(isActive = stateAirplane, newSubtitle = if (stateAirplane) "On" else "Off")
-                } else {
-                    animateShadeTo(open = false, velocityY = 0f)
-                    launchActivityOnDisplay(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), TARGET_DISPLAY_ID)
-                }
+            CircledQsTileView(ctx, "airplane", R.drawable.ic_airplane, "Airplane", "Off", stateAirplane, palette) {
+                animateShadeTo(open = false, velocityY = 0f)
+                launchActivityOnDisplay(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), TARGET_DISPLAY_ID)
             },
             CircledQsTileView(ctx, "focus", R.drawable.ic_focus_lock, "Focus", "Off", stateFocusLock, palette) { t ->
                 val next = !stateFocusLock
-                val wrote = RootShell.setFocusLock(next, this)
-                if (stateRootConnected || wrote) {
+                if (SystemControls.setFocusLock(this, next)) {
                     stateFocusLock = next
                     t.updateState(isActive = stateFocusLock, newSubtitle = if (stateFocusLock) "Locked" else "Off")
                 } else {
                     animateShadeTo(open = false, velocityY = 0f)
-                    showToast("Run root script for 1-tap Focus Lock (opening Handheld Settings)")
-                    RootShell.openHandheldSettings(this)
+                    SystemControls.openHandheldSettings(this)
                 }
             },
-            CircledQsTileView(ctx, "shot", R.drawable.ic_screenshot, "Capture", "Screen", false, palette) {
-                animateShadeTo(open = false, velocityY = 0f)
-                if (stateRootConnected) {
-                    mainHandler.postDelayed({
-                        RootShell.takeScreenshot()
-                        showToast("Saved Display 2 screenshot")
-                    }, 300L)
-                } else {
-                    showToast("Run root script via Handheld Settings to capture Display 2")
-                }
-            },
-            CircledQsTileView(ctx, "topshade", R.drawable.ic_top_shade, "Top Bar", "Open", false, palette) {
-                animateShadeTo(open = false, velocityY = 0f)
-                if (stateRootConnected) {
-                    RootShell.openSystemShade(quickSettings = false)
-                } else {
-                    showToast("Run root script via Handheld Settings to open Top Bar remotely")
-                }
+            CircledQsTileView(ctx, "shot", R.drawable.ic_screenshot, "Capture", "Select", false, palette) {
+                showScreenshotSelectorPopup()
             },
             CircledQsTileView(ctx, "handheld", R.drawable.ic_settings, "Handheld", "Settings", false, palette) {
                 animateShadeTo(open = false, velocityY = 0f)
-                RootShell.openHandheldSettings(this)
+                SystemControls.openHandheldSettings(this)
             }
         )
         list.forEach { tilesById[it.id] = it }
@@ -1367,7 +1800,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val level = (normalized * maxVol).roundToInt().coerceIn(0, maxVol)
         val isHp = isHeadphonesOutputActive()
-        RootShell.setSecondaryVolume(this, level, maxVol, isHp)
+        SystemControls.setSecondaryVolume(this, level, maxVol, isHp)
     }
 
     /**
@@ -1376,8 +1809,8 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
      */
     private fun syncHardwareStatesAsync() {
         bgExecutor.execute {
-            val bottomBright = RootShell.readPanelBacklight(1)
-            val topBright = RootShell.readPanelBacklight(0)
+            val bottomBright = SystemControls.readPanelBacklight(1)
+            val topBright = SystemControls.readPanelBacklight(0)
             val am = getSystemService(AudioManager::class.java)
             val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
             val topVol = try {
@@ -1386,7 +1819,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 0.5f
             }
             val isHp = isHeadphonesOutputActive()
-            val bottomVol = RootShell.readSecondaryVolume(this, maxVol, isHp).toFloat() / maxVol.toFloat()
+            val bottomVol = SystemControls.readSecondaryVolume(this, maxVol, isHp).toFloat() / maxVol.toFloat()
 
             val wifi = try {
                 Settings.Global.getInt(contentResolver, Settings.Global.WIFI_ON, 1) != 0
@@ -1453,7 +1886,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             } catch (_: Throwable) {
                 false
             }
-            val bridgeOk = RootShell.sendBridgeCommand("PING").getOrNull()?.contains("PONG") == true
 
             mainHandler.post {
                 stateWifi = wifi
@@ -1469,7 +1901,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 stateBatterySaver = saver
                 stateAirplane = airplane
                 stateFocusLock = focus
-                stateRootConnected = bridgeOk
 
                 bottomBright?.let { bottomBrightnessSlider?.setProgress(it) }
                 topBright?.let { topBrightnessSlider?.setProgress(it) }
@@ -1507,9 +1938,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     newSubtitle = if (stateFocusLock) "Locked" else "Off"
                 )
 
-                (shadeRootDot?.background as? GradientDrawable)?.setColor(
-                    Color.parseColor(if (stateRootConnected) "#81C784" else "#FFAB91")
-                )
                 barBtIcon?.visibility = if (stateBt) View.VISIBLE else View.GONE
             }
         }
@@ -1531,13 +1959,11 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         val panel = shadePanel ?: return
         val scrim = scrimView ?: return
         panel.translationY = -panelHeightPx * (1f - f)
-        // Smooth Android 16 reveal; top horizontal bar stays hidden once shade is open/closed
         panel.alpha = 0.65f + 0.35f * f
         scrim.alpha = f
         barVisualContent?.let { visual ->
             if (isDraggingTopBar) {
                 visual.animate().cancel()
-                // Visible only while pulling down from top edge, then crossfades into the shade
                 visual.alpha = (1f - f * 1.8f).coerceIn(0f, 1f)
             } else if (!shadeOpen) {
                 visual.alpha = 0f
@@ -1550,6 +1976,9 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         val panel = shadePanel ?: return
         currentAnimator?.cancel()
         cancelBarAutoHide()
+        if (!open) {
+            dismissMiniPopup()
+        }
 
         if (open) {
             setShadeWindowActive(true)
@@ -1582,7 +2011,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     if (!open) {
                         root.visibility = View.GONE
                         setShadeWindowActive(false)
-                        // Auto-disappear the horizontal top status bar when shade closes
                         barVisualContent?.alpha = 0f
                     }
                 }
@@ -1609,11 +2037,14 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         val ctx = secContext ?: this
 
         barBatteryText?.text = "$pct%"
-        shadeHeaderBatteryText?.text = if (stateRootConnected) "Root • $pct%" else "$pct%"
+        shadeHeaderBatteryText?.text = "$pct%"
 
+        val batRes = if (charging) R.drawable.ic_battery_charging else R.drawable.ic_battery
         barBatteryIcon?.setImageDrawable(
-            ctx.getDrawable(if (charging) R.drawable.ic_battery_charging else R.drawable.ic_battery)
-                ?.mutate()?.apply { setTint(Color.WHITE) }
+            ctx.getDrawable(batRes)?.mutate()?.apply { setTint(Color.WHITE) }
+        )
+        shadeHeaderBatteryIcon?.setImageDrawable(
+            ctx.getDrawable(batRes)?.mutate()?.apply { setTint(palette.textPrimary) }
         )
 
         val wifiOn = isWifiConnected()
@@ -1640,12 +2071,21 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         mainHandler.post {
             val ctx = secContext ?: return@post
 
+            // Prune stale local keys that were dismissed by the system or user
+            val activeKeys = items.mapTo(HashSet()) { it.key }
+            hiddenNotifKeys.retainAll(activeKeys)
+            minimizedNotifKeys.retainAll(activeKeys)
+
+            // Apply Display 2 local-only hiding / muting (Display 0 is never touched)
+            val visibleItems = items.filter { it.key !in hiddenNotifKeys && it.pkg !in mutedPackages }
+            val hiddenCount = (items.size - visibleItems.size) + mutedPackages.size
+
             // Update top status bar mini notification icons
             barNotifIconsRow?.let { iconRow ->
                 iconRow.removeAllViews()
                 val miniSz = ShadeUi.dp(ctx, 13f)
                 val gap = ShadeUi.dp(ctx, 4f)
-                items.take(5).forEach { item ->
+                visibleItems.take(5).forEach { item ->
                     val d = try {
                         item.smallIcon?.loadDrawable(ctx)?.mutate()
                     } catch (_: Throwable) {
@@ -1662,29 +2102,37 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                         })
                     }
                 }
-                if (items.size > 5) {
+                if (visibleItems.size > 5) {
                     iconRow.addView(TextView(ctx).apply {
-                        text = "+${items.size - 5}"
+                        text = "+${visibleItems.size - 5}"
                         textSize = 9.5f
                         setTextColor(Color.argb(210, 255, 255, 255))
                     })
                 }
             }
 
-            // Update notification count badge & Clear All button
-            if (items.isEmpty()) {
+            // Update notification count badge, Hidden pill & Clear All button
+            if (visibleItems.isEmpty()) {
                 notifCountBadge?.visibility = View.GONE
                 clearAllBtn?.visibility = View.GONE
             } else {
                 notifCountBadge?.visibility = View.VISIBLE
-                notifCountBadge?.text = items.size.toString()
-                clearAllBtn?.visibility = if (items.any { it.clearable }) View.VISIBLE else View.GONE
+                notifCountBadge?.text = visibleItems.size.toString()
+                clearAllBtn?.visibility = if (visibleItems.any { it.clearable }) View.VISIBLE else View.GONE
+            }
+
+            if (hiddenNotifKeys.isNotEmpty() || mutedPackages.isNotEmpty()) {
+                val badgeCount = hiddenNotifKeys.size + mutedPackages.size
+                hiddenNotifBtn?.text = "Hidden ($badgeCount)"
+                hiddenNotifBtn?.visibility = View.VISIBLE
+            } else {
+                hiddenNotifBtn?.visibility = View.GONE
             }
 
             // Rebuild native Android 16 notification cards
             val container = notifListContainer ?: return@post
             container.removeAllViews()
-            if (items.isEmpty()) {
+            if (visibleItems.isEmpty()) {
                 val emptyBox = LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
@@ -1716,7 +2164,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 })
                 emptyBox.addView(bellWrap)
                 emptyBox.addView(TextView(ctx).apply {
-                    text = "No notifications"
+                    text = if (hiddenCount > 0) "All notifications hidden" else "No notifications"
                     textSize = 13f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(palette.textPrimary)
@@ -1726,7 +2174,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     ).apply { topMargin = ShadeUi.dp(ctx, 10f) }
                 })
                 emptyBox.addView(TextView(ctx).apply {
-                    text = "Swipe down anytime to check alerts"
+                    text = if (hiddenCount > 0) "Tap Hidden above to restore" else "Swipe down anytime to check alerts"
                     textSize = 11f
                     setTextColor(palette.textSecondary)
                     layoutParams = LinearLayout.LayoutParams(
@@ -1738,11 +2186,12 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 return@post
             }
 
-            items.forEach { item ->
+            visibleItems.forEach { item ->
                 val card = NativeNotificationCard(
                     context = ctx,
                     item = item,
                     palette = palette,
+                    minimized = item.key in minimizedNotifKeys,
                     onTapOpen = {
                         val launched = ShadeUi.sendPendingIntent(this, item.contentIntent, TARGET_DISPLAY_ID)
                         if (!launched) {
@@ -1755,17 +2204,22 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                         }
                         animateShadeTo(open = false, velocityY = 0f)
                     },
-                    onOpenTopScreen = {
-                        val launched = ShadeUi.sendPendingIntent(this, item.contentIntent, Display.DEFAULT_DISPLAY)
-                        if (!launched) {
-                            packageManager.getLaunchIntentForPackage(item.pkg)?.let {
-                                launchActivityOnDisplay(it, Display.DEFAULT_DISPLAY)
-                            }
+                    onToggleMinimize = { nowMinimized ->
+                        if (nowMinimized) {
+                            minimizedNotifKeys.add(item.key)
+                        } else {
+                            minimizedNotifKeys.remove(item.key)
                         }
-                        if (item.autoCancel && item.clearable) {
-                            SecNotificationListener.dismiss(item.key)
-                        }
-                        animateShadeTo(open = false, velocityY = 0f)
+                    },
+                    onHideNotification = {
+                        hiddenNotifKeys.add(item.key)
+                        onNotificationsChanged(SecNotificationListener.latestItems)
+                    },
+                    onHideApp = {
+                        mutedPackages.add(item.pkg)
+                        saveMutedPackages()
+                        onNotificationsChanged(SecNotificationListener.latestItems)
+                        showToast("Hidden ${item.appName} on Bottom Screen")
                     },
                     onOpenAppSettings = {
                         val settingsIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
@@ -1792,5 +2246,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         shadeRoot?.let { try { wm.removeView(it) } catch (_: Throwable) {} }
         barView = null
         shadeRoot = null
+        miniPopupOverlay = null
     }
 }
