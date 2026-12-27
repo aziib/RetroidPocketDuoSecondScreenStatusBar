@@ -150,6 +150,11 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     private var bottomBrightnessSlider: PillBrightnessSlider? = null
     private var topVolumeSlider: PillBrightnessSlider? = null
     private var bottomVolumeSlider: PillBrightnessSlider? = null
+    private var perAppVolumeSection: LinearLayout? = null
+    private var perAppTitleView: TextView? = null
+    private var perAppCountBadge: TextView? = null
+    private var perAppListContainer: LinearLayout? = null
+    private val perAppSliders = LinkedHashMap<String, PillBrightnessSlider>()
     private val tilesById = LinkedHashMap<String, CircledQsTileView>()
 
     // Notifications column
@@ -192,6 +197,16 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         override fun run() {
             updateBarMetrics()
             mainHandler.postDelayed(this, 10_000L)
+        }
+    }
+
+    // Live polling while the shade is open so per-app volume sliders appear/disappear dynamically
+    // the moment an app starts or stops making sound (zero CPU when shade is closed).
+    private val perAppPollRunnable = object : Runnable {
+        override fun run() {
+            if (!shadeOpen) return
+            syncPerAppAudioAsync()
+            mainHandler.postDelayed(this, 1500L)
         }
     }
 
@@ -267,8 +282,10 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     override fun onDestroy() {
         isRunning = false
         mainHandler.removeCallbacks(tickRunnable)
+        mainHandler.removeCallbacks(perAppPollRunnable)
         cancelBarAutoHide()
         currentAnimator?.cancel()
+        PerAppAudioMixer.releaseAll()
         SecNotificationListener.removeListener(this)
         SecScreenshotService.removeConnectionListener(accessibilityConnListener)
         try { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) } catch (_: Throwable) {}
@@ -448,6 +465,10 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         topBrightnessSlider?.applyPalette(palette)
         topVolumeSlider?.applyPalette(palette)
         bottomVolumeSlider?.applyPalette(palette)
+        perAppTitleView?.setTextColor(palette.textPrimary)
+        perAppCountBadge?.setTextColor(palette.tileActiveIcon)
+        (perAppCountBadge?.background as? GradientDrawable)?.setColor(palette.tileActiveBg)
+        perAppSliders.values.forEach { it.applyPalette(palette) }
         onNotificationsChanged(SecNotificationListener.latestItems)
     }
 
@@ -843,12 +864,22 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             }
         }
 
-        // LEFT COLUMN (47.5% width)
-        val leftCol = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
+        // LEFT COLUMN (47.5% width, vertically scrollable to reveal dynamic Per-App Volume sliders below Bottom Volume)
+        val leftScroll = ScrollView(ctx).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_ALWAYS
+            isFillViewport = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.475f).apply {
                 marginEnd = ShadeUi.dp(ctx, 12f)
             }
+        }
+        val leftCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+            setPadding(0, 0, 0, ShadeUi.dp(ctx, 8f))
         }
 
         val qsCard = LinearLayout(ctx).apply {
@@ -873,10 +904,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         qsCard.addView(carousel)
         leftCol.addView(qsCard)
 
-        leftCol.addView(View(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
-        })
-
         // Two Android 16 capsule brightness sliders (Top Screen above Bottom Screen)
         val sliderH = ShadeUi.dp(ctx, 34f)
         val topSlider = PillBrightnessSlider(
@@ -889,7 +916,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             SystemControls.setTopScreenBrightness(this, frac)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, sliderH).apply {
-                topMargin = ShadeUi.dp(ctx, 6f)
+                topMargin = ShadeUi.dp(ctx, 10f)
             }
         }
         topBrightnessSlider = topSlider
@@ -946,7 +973,69 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         bottomVolumeSlider = bottomVolSlider
         leftCol.addView(bottomVolSlider)
 
-        splitBody.addView(leftCol)
+        // Dynamic Per-App Audio Volume section below Bottom Volume (scroll down on left side).
+        // Appears ONLY when one or more apps are actively making sound right now.
+        val appVolSection = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = ShadeUi.dp(ctx, 12f)
+            }
+        }
+        val appVolHeader = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = ShadeUi.dp(ctx, 6f)
+            }
+        }
+        perAppTitleView = TextView(ctx).apply {
+            text = "App Volume"
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(palette.textPrimary)
+        }
+        appVolHeader.addView(perAppTitleView)
+        perAppCountBadge = TextView(ctx).apply {
+            textSize = 10f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(palette.tileActiveIcon)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(palette.tileActiveBg)
+                cornerRadius = ShadeUi.dpF(ctx, 9f)
+            }
+            val ph = ShadeUi.dp(ctx, 6f)
+            setPadding(ph, ShadeUi.dp(ctx, 1f), ph, ShadeUi.dp(ctx, 1f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = ShadeUi.dp(ctx, 6f)
+            }
+        }
+        appVolHeader.addView(perAppCountBadge)
+        appVolSection.addView(appVolHeader)
+
+        perAppListContainer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        appVolSection.addView(perAppListContainer)
+        perAppVolumeSection = appVolSection
+        leftCol.addView(appVolSection)
+
+        leftScroll.addView(leftCol)
+        splitBody.addView(leftScroll)
 
         // RIGHT COLUMN (52.5% width): Upper Media Player Card (auto-hidden when idle) + Native Notifications
         val rightCol = LinearLayout(ctx).apply {
@@ -2122,6 +2211,81 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
 
                 barBtIcon?.visibility = if (stateBt) View.VISIBLE else View.GONE
             }
+            val appScan = PerAppAudioMixer.scanActiveApps(this)
+            mainHandler.post { updatePerAppVolumeUi(appScan.apps) }
+        }
+    }
+
+    private fun syncPerAppAudioAsync() {
+        bgExecutor.execute {
+            val scan = PerAppAudioMixer.scanActiveApps(this)
+            mainHandler.post { updatePerAppVolumeUi(scan.apps) }
+        }
+    }
+
+    /**
+     * Dynamically adds sliders for apps actively making sound right now and removes sliders
+     * the instant an app stops/pauses playback. Preserves any slider currently being dragged.
+     */
+    private fun updatePerAppVolumeUi(activeApps: List<PerAppAudioMixer.AppAudioItem>) {
+        val ctx = secContext ?: return
+        val section = perAppVolumeSection ?: return
+        val list = perAppListContainer ?: return
+
+        val activeByPkg = activeApps.associateBy { it.packageName }
+
+        // Remove sliders for apps no longer making sound (unless the user is mid-drag on that slider)
+        val toRemove = perAppSliders.keys.filter { pkg ->
+            pkg !in activeByPkg && perAppSliders[pkg]?.isUserDragging != true
+        }
+        for (pkg in toRemove) {
+            val view = perAppSliders.remove(pkg)
+            if (view != null) {
+                list.removeView(view)
+            }
+        }
+
+        val sliderH = ShadeUi.dp(ctx, 34f)
+        for (app in activeApps) {
+            val existing = perAppSliders[app.packageName]
+            if (existing != null) {
+                if (!existing.isUserDragging) {
+                    existing.setProgress(app.volumeFraction)
+                }
+            } else {
+                val slider = PillBrightnessSlider(
+                    ctx,
+                    label = app.appName,
+                    palette = palette,
+                    iconRes = R.drawable.ic_volume_on,
+                    zeroIconRes = R.drawable.ic_volume_off,
+                    minValue = 0f
+                ) { frac ->
+                    bgExecutor.execute {
+                        PerAppAudioMixer.setAppVolume(app.packageName, frac)
+                    }
+                }.apply {
+                    setCustomIcon(app.appIcon)
+                    setProgress(app.volumeFraction)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        sliderH
+                    ).apply {
+                        bottomMargin = ShadeUi.dp(ctx, 6f)
+                    }
+                    alpha = 0f
+                    animate().alpha(1f).setDuration(160L).start()
+                }
+                perAppSliders[app.packageName] = slider
+                list.addView(slider)
+            }
+        }
+
+        if (perAppSliders.isEmpty()) {
+            section.visibility = View.GONE
+        } else {
+            perAppCountBadge?.text = perAppSliders.size.toString()
+            section.visibility = View.VISIBLE
         }
     }
 
@@ -2190,7 +2354,11 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 override fun onAnimationEnd(animation: Animator) {
                     panel.setLayerType(View.LAYER_TYPE_NONE, null)
                     shadeOpen = open
-                    if (!open) {
+                    if (open) {
+                        mainHandler.removeCallbacks(perAppPollRunnable)
+                        mainHandler.postDelayed(perAppPollRunnable, 1200L)
+                    } else {
+                        mainHandler.removeCallbacks(perAppPollRunnable)
                         root.visibility = View.GONE
                         setShadeWindowActive(false)
                         barVisualContent?.alpha = 0f
@@ -2429,5 +2597,8 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         barView = null
         shadeRoot = null
         miniPopupOverlay = null
+        perAppSliders.clear()
+        perAppListContainer = null
+        perAppVolumeSection = null
     }
 }

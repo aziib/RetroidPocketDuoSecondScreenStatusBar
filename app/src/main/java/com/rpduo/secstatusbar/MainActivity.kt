@@ -35,6 +35,7 @@ class MainActivity : AppCompatActivity() {
 
         const val ADB_SHELL_CMD =
             "adb shell pm grant com.rpduo.secstatusbar android.permission.WRITE_SECURE_SETTINGS && " +
+                "adb shell pm grant com.rpduo.secstatusbar android.permission.DUMP && " +
                 "adb shell 'APK=\$(pm path com.rpduo.secstatusbar | head -n1 | cut -d: -f2); " +
                 "nohup app_process -Djava.class.path=\"\$APK\" /system/bin com.rpduo.secstatusbar.ShellSettingsHelper >/dev/null 2>&1 &'"
     }
@@ -99,7 +100,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(palette.textPrimary)
         })
         titleCol.addView(TextView(this).apply {
-            text = "100% Rootless Android 16 Shade for Display 2 • v2.0.4"
+            text = "100% Rootless Android 16 Shade for Display 2 • v2.1.0"
             textSize = 12f
             setTextColor(palette.textSecondary)
         })
@@ -492,12 +493,18 @@ class MainActivity : AppCompatActivity() {
         val dndOk = getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
         val shotOk = SecScreenshotService.isConnected || SystemControls.isScreenshotServiceEnabled(this)
         val secureOk = SystemControls.hasWriteSecureSettings(this)
+        val dumpOk = PerAppAudioMixer.hasDumpPermission(this)
         val shellBridgeStr = ShellBridgeClient.statusLabel()
         val svcStr = if (SecStatusBarService.isRunning) "RUNNING" else "STOPPED"
         val layerStr = if (SecStatusBarService.activeOverlayType == android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
             "A11Y_OVERLAY (fullscreen-proof)"
         } else {
             "APP_OVERLAY"
+        }
+        val appVolStr = when {
+            dumpOk -> "GRANTED (DUMP + DynamicsProcessing)"
+            ShellBridgeClient.isConnected() -> "ACTIVE (via Shell Bridge)"
+            else -> "Optional (grant DUMP via ADB)"
         }
 
         statusText.text =
@@ -506,6 +513,7 @@ class MainActivity : AppCompatActivity() {
             "Modify settings    : ${if (writeSettingsOk) "GRANTED" else "MISSING"}\n" +
             "DND / Screenshot   : ${if (dndOk) "DND OK" else "DND Opt"} • ${if (shotOk) "Shot OK" else "Shot Opt"}\n" +
             "Night / Saver perm : ${if (secureOk) "GRANTED" else "Optional (ADB)"}\n" +
+            "Per-App Volume     : $appVolStr\n" +
             "Shell bridge (2000): $shellBridgeStr\n" +
             "Display 2 bar      : $svcStr • $layerStr"
     }

@@ -120,10 +120,22 @@ class PillBrightnessSlider(
     private val fillRect = RectF()
     private val activeDrawable: Drawable? = context.getDrawable(iconRes)?.mutate()
     private val mutedDrawable: Drawable? = zeroIconRes?.let { context.getDrawable(it)?.mutate() }
+    private var customIconDrawable: Drawable? = null
 
     private var progress: Float = 0.5f // minValue..1.0f
     private var lastDispatchMs = 0L
     private var isDragging = false
+    private var downX = 0f
+    private var downY = 0f
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
+    val isUserDragging: Boolean
+        get() = isDragging
+
+    fun setCustomIcon(drawable: Drawable?) {
+        customIconDrawable = drawable?.mutate()
+        invalidate()
+    }
 
     init {
         applyPalette(palette)
@@ -191,15 +203,25 @@ class PillBrightnessSlider(
         fillRect.set(0f, 0f, fillW, h)
         canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
 
-        // Icon inside left end of filled capsule (switches to muted icon at 0 if provided)
-        val iconSize = ShadeUi.dp(context, 17f)
-        val iconLeft = ((h - iconSize) / 2f).roundToInt()
-        val iconTop = ((h - iconSize) / 2f).roundToInt()
-        val iconToDraw = if (progress <= 0.005f && mutedDrawable != null) mutedDrawable else activeDrawable
-        iconToDraw?.let { d ->
-            d.setTint(palette.sliderIconOnFill)
-            d.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
-            d.draw(canvas)
+        // Icon inside left end of filled capsule (shows real app icon when provided, or muted icon at 0)
+        val isMutedNow = progress <= 0.005f && mutedDrawable != null
+        val customIcon = if (!isMutedNow) customIconDrawable else null
+        if (customIcon != null) {
+            val iconSize = ShadeUi.dp(context, 20f)
+            val iconLeft = ((h - iconSize) / 2f).roundToInt()
+            val iconTop = ((h - iconSize) / 2f).roundToInt()
+            customIcon.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
+            customIcon.draw(canvas)
+        } else {
+            val iconSize = ShadeUi.dp(context, 17f)
+            val iconLeft = ((h - iconSize) / 2f).roundToInt()
+            val iconTop = ((h - iconSize) / 2f).roundToInt()
+            val iconToDraw = if (isMutedNow) mutedDrawable else activeDrawable
+            iconToDraw?.let { d ->
+                d.setTint(palette.sliderIconOnFill)
+                d.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
+                d.draw(canvas)
+            }
         }
 
         // Per-pixel dual-clip contrast for label & percentage (native Android 16 Material 3 look)
@@ -207,13 +229,21 @@ class PillBrightnessSlider(
         val textBaseline = h / 2f - (labelPaint.descent() + labelPaint.ascent()) / 2f
         val pctStr = "${(progress * 100f).roundToInt()}%"
         val pctX = w - ShadeUi.dpF(context, 12f)
+        val pctW = pctPaint.measureText(pctStr)
+        val maxLabelW = (pctX - pctW - textX - ShadeUi.dpF(context, 8f)).coerceAtLeast(ShadeUi.dpF(context, 40f))
+        val drawnLabel = TextUtils.ellipsize(
+            label,
+            android.text.TextPaint(labelPaint),
+            maxLabelW,
+            TextUtils.TruncateAt.END
+        ).toString()
 
         // Left region (over active fill pill)
         canvas.save()
         canvas.clipRect(0f, 0f, fillW, h)
         labelPaint.color = palette.sliderIconOnFill
         pctPaint.color = palette.sliderIconOnFill
-        canvas.drawText(label, textX, textBaseline, labelPaint)
+        canvas.drawText(drawnLabel, textX, textBaseline, labelPaint)
         canvas.drawText(pctStr, pctX, textBaseline, pctPaint)
         canvas.restore()
 
@@ -222,7 +252,7 @@ class PillBrightnessSlider(
         canvas.clipRect(fillW, 0f, w, h)
         labelPaint.color = palette.sliderIconOnTrack
         pctPaint.color = palette.textSecondary
-        canvas.drawText(label, textX, textBaseline, labelPaint)
+        canvas.drawText(drawnLabel, textX, textBaseline, labelPaint)
         canvas.drawText(pctStr, pctX, textBaseline, pctPaint)
         canvas.restore()
 
@@ -235,18 +265,43 @@ class PillBrightnessSlider(
         val h = height.toFloat()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
-                isDragging = true
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                updateFromTouchX(event.x, w, h, force = true)
+                downX = event.x
+                downY = event.y
+                isDragging = false
+                // Do NOT call requestDisallowInterceptTouchEvent yet so vertical swipes scroll parent ScrollView!
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                updateFromTouchX(event.x, w, h, force = false)
+                val dx = abs(event.x - downX)
+                val dy = abs(event.y - downY)
+                if (!isDragging) {
+                    if (dx > touchSlop && dx >= dy) {
+                        isDragging = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        updateFromTouchX(event.x, w, h, force = true)
+                    } else if (dy > touchSlop && dy > dx) {
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                        return false
+                    }
+                } else {
+                    updateFromTouchX(event.x, w, h, force = false)
+                }
                 return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                updateFromTouchX(event.x, w, h, force = true)
+            MotionEvent.ACTION_UP -> {
+                if (isDragging) {
+                    updateFromTouchX(event.x, w, h, force = true)
+                } else {
+                    // Direct tap on slider track jumps cleanly to that value
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    updateFromTouchX(event.x, w, h, force = true)
+                }
+                isDragging = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
                 isDragging = false
                 parent?.requestDisallowInterceptTouchEvent(false)
                 return true

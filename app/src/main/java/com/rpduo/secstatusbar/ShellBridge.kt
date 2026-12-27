@@ -43,6 +43,7 @@ object ShellBridgeProtocol {
     const val TX_PING = IBinder.FIRST_CALL_TRANSACTION
     const val TX_PUT_SYSTEM = IBinder.FIRST_CALL_TRANSACTION + 1
     const val TX_SHUTDOWN = IBinder.FIRST_CALL_TRANSACTION + 2
+    const val TX_DUMP_AUDIO = IBinder.FIRST_CALL_TRANSACTION + 3
 
     val ALLOWED_SYSTEM_KEYS = setOf(
         "secondary_screen_volume_level",
@@ -288,6 +289,13 @@ open class ShellSettingsBinder(
                 onShutdownRequested?.invoke()
                 true
             }
+            ShellBridgeProtocol.TX_DUMP_AUDIO -> {
+                data.enforceInterface(ShellBridgeProtocol.DESCRIPTOR)
+                val dumpText = dumpAudioPlayersAsShell()
+                reply?.writeNoException()
+                reply?.writeString(dumpText)
+                true
+            }
             else -> super.onTransact(code, data, reply, flags)
         }
     }
@@ -355,6 +363,38 @@ open class ShellSettingsBinder(
             finished && proc.exitValue() == 0
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    private fun dumpAudioPlayersAsShell(): String {
+        return try {
+            val proc = ProcessBuilder("/system/bin/dumpsys", "audio")
+                .redirectErrorStream(true)
+                .start()
+            val sb = StringBuilder()
+            var inPlayers = false
+            proc.inputStream.bufferedReader().use { br ->
+                var line: String?
+                while (br.readLine().also { line = it } != null) {
+                    val t = line!!.trim()
+                    if (t.startsWith("PlaybackActivityMonitor")) {
+                        sb.append(t).append('\n')
+                    } else if (t.startsWith("players:")) {
+                        inPlayers = true
+                        sb.append("players:\n")
+                    } else if (inPlayers && (t.startsWith("Events log:") || t.startsWith("ducked players"))) {
+                        inPlayers = false
+                        sb.append("Events log:\n")
+                        break
+                    } else if (inPlayers && t.contains("AudioPlaybackConfiguration")) {
+                        sb.append(t).append('\n')
+                    }
+                }
+            }
+            proc.destroy()
+            sb.toString()
+        } catch (_: Throwable) {
+            ""
         }
     }
 }
@@ -660,6 +700,23 @@ object ShellBridgeClient {
             reply.readInt() == 1
         } catch (_: Throwable) {
             false
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    fun dumpAudioPlayers(): String? {
+        val binder = activeBinder() ?: return null
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(ShellBridgeProtocol.DESCRIPTOR)
+            binder.transact(ShellBridgeProtocol.TX_DUMP_AUDIO, data, reply, 0)
+            reply.readException()
+            reply.readString()?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
         } finally {
             data.recycle()
             reply.recycle()

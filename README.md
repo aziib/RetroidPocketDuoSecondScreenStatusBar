@@ -28,7 +28,7 @@
 
 Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single status bar and pull-down notification shade on the top display (`displayId = 0`). The bottom 4:3 screen (`displayId = 2`, `1280×960 @ 320dpi`) has a navigation bar, but **no status bar and no pull-down Quick Settings or Notifications shade**.
 
-**RP Duo Sec StatusBar v2.0.4** adds a native-feeling, 120fps, **100% rootless Android 16 Material You 4:3 Split Shade** directly on Display 2 — working reliably even over fullscreen immersive games and dual-screen apps (`PPSSPP Duo`, `melonDS`, `Eden Duo`, `Balatro`), with zero root scripts and zero tampering with Display 0 notifications.
+**RP Duo Sec StatusBar v2.1.0** adds a native-feeling, 120fps, **100% rootless Android 16 Material You 4:3 Split Shade** directly on Display 2 — complete with dynamic Per-App Audio Volume sliders (`DUMP` + `DynamicsProcessing`), working reliably even over fullscreen immersive games and dual-screen apps (`PPSSPP Duo`, `melonDS`, `Eden Duo`, `Balatro`), with zero root scripts and zero tampering with Display 0 notifications.
 
 ---
 
@@ -42,9 +42,13 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 | :---: | :---: |
 | ![Wi-Fi Mini Panel](docs/screenshots/wifi_panel.png) | ![Capture Selector](docs/screenshots/capture_selector.png) |
 
-| Hold Notification: Minimize / Hide / Hide App | 100% Rootless Setup Checklist |
+| Hold Notification: Minimize / Hide / Hide App | Dynamic Per-App Audio Volume (Scroll Left Side) |
 | :---: | :---: |
-| ![Hold Notification Options](docs/screenshots/notif_hold.png) | ![App Setup](docs/screenshots/app_setup.png) |
+| ![Hold Notification Options](docs/screenshots/notif_hold.png) | ![Per-App Audio Volume](docs/screenshots/app_volume.png) |
+
+| 100% Rootless Setup Checklist |
+| :---: |
+| ![App Setup](docs/screenshots/app_setup.png) |
 
 ---
 
@@ -60,6 +64,7 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
   - **Page 2:** Keep Screen On, Night Light, Battery Saver, Airplane Mode (opens Airplane Settings on Display 2), Screen Focus Lock, Capture (Upper / Bottom / Both Selector), Auto-Rotate, Handheld Settings.
 - **Dedicated Upper-Right Media Player Card** — Positioned on the upper right above Notifications, displaying album cover art with a subtle tinted backdrop, song title, artist name, and **Previous / Play-Pause / Next** controls. Automatically hides when nothing is playing so Notifications slide up to fill the column.
 - **Dual-Panel Brightness & Dual-Screen Volume Sliders** — Iconic Android 16 capsule sliders stacked on the left column for independent **Top Screen** / **Bottom Screen** brightness (both 100% rootless!) and **Top Volume** (`STREAM_MUSIC`) / **Bottom Volume** (`secondary_screen_volume_level`).
+- **Dynamic Per-App Audio Volume Mixer (`DUMP` + `DynamicsProcessing`)** — Scroll down on the left column below **Bottom Volume** to independently adjust the audio volume (`0%–100%`) of any app currently playing sound. Each slider displays the app's real icon, attenuates audio cleanly via Android's `DynamicsProcessing` DSP effect (`0 dB` down to `-100 dB`), dynamically appears **only** while an app is actively making sound, and disappears automatically the moment playback stops or pauses.
 - **Rich Interactive Notifications (Display 2 Local Safe)** — Circular app icon badges, relative timestamps, expandable text, large thumbnails, Android 16 BAL-safe tap & action launching, crimson **left/right swipe-to-dismiss** (rootless), and **long-press (hold) inline options**:
   - **Minimize / Expand** — Collapse noisy cards to a compact 1-line strip on Display 2.
   - **Hide** — Hide a single notification on Display 2 only (Display 0 stays completely untouched).
@@ -75,7 +80,7 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 
 ### 1. Download & Install the APK
 1. Download the latest signed APK from [**Releases**](https://github.com/aziib/RetroidPocketDuoSecondScreenStatusBar/releases/latest).
-2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v2.0.4.apk`).
+2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v2.1.0.apk`).
 
 ### 2. Rootless Setup (No Root Script!)
 1. Launch **RP Duo Sec StatusBar**.
@@ -90,9 +95,9 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 > On Android 16, `SettingsProvider` blocks third-party apps from directly writing custom OEM `Settings.System` keys (`secondary_screen_volume_level`, `fan_mode`, `performance_mode`, `min/peak_refresh_rate`, `keep_screen_on`, `screen_focus_lock`) unless called as `uid=2000` (`shell`), while `Night Light` and `Battery Saver` work directly once `WRITE_SECURE_SETTINGS` is granted.  
 > Choose **either** 100% rootless option to unlock all 8 controls directly inside the shade:
 > - **Option A — Shizuku (Zero Root, Zero PC):** Start [Shizuku](https://shizuku.rikka.app/) on-device via **Developer Options → Wireless Debugging**, then tap **Connect Shizuku** in RP Duo Sec StatusBar.
-> - **Option B — 1-Line Rootless ADB Shell Helper (Zero Root, No Shizuku App Needed):** Run once from a PC (or tap the command box inside the app to copy it):
+> - **Option B — 1-Line Rootless ADB Shell Helper (Zero Root, No Shizuku App Needed):** Run once from a PC (or tap the command box inside the app to copy it — grants `WRITE_SECURE_SETTINGS` + `DUMP` for Per-App Volume and starts the rootless `uid=2000` helper):
 >   ```bash
->   adb shell pm grant com.rpduo.secstatusbar android.permission.WRITE_SECURE_SETTINGS && adb shell 'APK=$(pm path com.rpduo.secstatusbar | head -n1 | cut -d: -f2); nohup app_process -Djava.class.path="$APK" /system/bin com.rpduo.secstatusbar.ShellSettingsHelper >/dev/null 2>&1 &'
+>   adb shell pm grant com.rpduo.secstatusbar android.permission.WRITE_SECURE_SETTINGS && adb shell pm grant com.rpduo.secstatusbar android.permission.DUMP && adb shell 'APK=$(pm path com.rpduo.secstatusbar | head -n1 | cut -d: -f2); nohup app_process -Djava.class.path="$APK" /system/bin com.rpduo.secstatusbar.ShellSettingsHelper >/dev/null 2>&1 &'
 >   ```
 > Without either option, those OEM tiles still work gracefully by opening the corresponding Android / Handheld Settings screen directly on Display 2.
 
