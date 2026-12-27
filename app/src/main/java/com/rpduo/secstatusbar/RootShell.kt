@@ -1,0 +1,296 @@
+package com.rpduo.secstatusbar
+
+import android.content.ComponentName
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.Settings
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.InetSocketAddress
+import java.net.Socket
+
+/**
+ * Communicates with the embedded root helper script (`rpduo_sec_statusbar.sh`)
+ * running via Retroid Handheld Settings -> Advanced -> Run script as Root.
+ *
+ * The script starts an allowlisted loopback bridge on 127.0.0.1:47291 so the app
+ * can perform privileged actions (per-panel backlight, Wi-Fi/BT toggles, refresh rate,
+ * fan mode, system shade) without needing a `su` binary.
+ */
+object RootShell {
+    const val BRIDGE_HOST = "127.0.0.1"
+    const val BRIDGE_PORT = 47291
+    const val SCRIPT_ASSET_NAME = "rpduo_sec_statusbar.sh"
+    const val SCRIPT_DOWNLOAD_NAME = "rpduo_sec_statusbar.sh"
+
+    const val ACTION_ROOT_READY = "com.rpduo.secstatusbar.ACTION_ROOT_READY"
+    const val ACTION_OPEN_SHADE = "com.rpduo.secstatusbar.ACTION_OPEN_SHADE"
+
+    private const val CONNECT_TIMEOUT_MS = 800
+    private const val READ_TIMEOUT_MS = 2000
+
+    /**
+     * Send a single allowlisted command to the root bridge daemon on 127.0.0.1:47291.
+     */
+    fun sendBridgeCommand(command: String): Result<String> {
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(BRIDGE_HOST, BRIDGE_PORT), CONNECT_TIMEOUT_MS)
+                socket.soTimeout = READ_TIMEOUT_MS
+                val writer = OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8)
+                writer.write(command.trim())
+                writer.write("\n")
+                writer.flush()
+                socket.shutdownOutput()
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                val response = reader.readText().trim()
+                if (response.startsWith("OK")) {
+                    Result.success(response)
+                } else {
+                    Result.failure(RuntimeException(response.ifBlank { "Empty bridge response" }))
+                }
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    fun sendBridgeCommandAsync(command: String, onDone: ((Result<String>) -> Unit)? = null) {
+        Thread {
+            val res = sendBridgeCommand(command)
+            onDone?.invoke(res)
+        }.start()
+    }
+
+    fun pingBridgeAsync(onResult: (Boolean) -> Unit) {
+        sendBridgeCommandAsync("PING") { res ->
+            onResult(res.isSuccess && res.getOrNull()?.contains("PONG") == true)
+        }
+    }
+
+    fun grantSelfPermissions(onDone: ((Result<String>) -> Unit)? = null) {
+        sendBridgeCommandAsync("GRANT", onDone)
+    }
+
+    private fun readPanelMaxBacklight(panelIndex: Int): Int {
+        val fallback = if (panelIndex == 0) 8191 else 3445
+        return try {
+            File("/sys/class/backlight/panel${panelIndex}-backlight/max_brightness")
+                .readText().trim().toIntOrNull()?.takeIf { it > 0 } ?: fallback
+        } catch (_: Throwable) {
+            fallback
+        }
+    }
+
+    /**
+     * Backlight sysfs files are world-readable (-rw-r--r--), so we can read them directly.
+     */
+    fun readPanelBacklight(panelIndex: Int): Float? {
+        return try {
+            val maxVal = readPanelMaxBacklight(panelIndex).toFloat()
+            val raw = File("/sys/class/backlight/panel${panelIndex}-backlight/brightness")
+                .readText().trim().toFloatOrNull() ?: return null
+            (raw / maxVal).coerceIn(0f, 1f)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun openSystemShade(quickSettings: Boolean) {
+        val which = if (quickSettings) "settings" else "notifications"
+        sendBridgeCommandAsync("SHADE $which")
+    }
+
+    fun toggleWifi(enable: Boolean) {
+        sendBridgeCommandAsync("WIFI ${if (enable) "enable" else "disable"}")
+    }
+
+    fun toggleBluetooth(enable: Boolean) {
+        sendBridgeCommandAsync("BT ${if (enable) "enable" else "disable"}")
+    }
+
+    fun setFanMode(mode: Int, context: Context? = null) {
+        // Retroid Pocket Duo fan_mode: 0=Off, 1=Quiet, 4=Smart, 5=Sport
+        tryPutSystemInt(context, "fan_mode", mode)
+        sendBridgeCommandAsync("FAN $mode")
+    }
+
+    fun setPerformanceMode(mode: Int, context: Context? = null) {
+        // Retroid Pocket Duo performance_mode: 0=Standard, 1=Performance, 2=High
+        tryPutSystemInt(context, "performance_mode", mode)
+        sendBridgeCommandAsync("PERF $mode")
+    }
+
+    fun setAutoRotate(enabled: Boolean, context: Context? = null) {
+        val v = if (enabled) 1 else 0
+        tryPutSystemInt(context, Settings.System.ACCELEROMETER_ROTATION, v)
+        sendBridgeCommandAsync("ROTATE $v")
+    }
+
+    fun setDoNotDisturb(enabled: Boolean) {
+        sendBridgeCommandAsync("DND ${if (enabled) 1 else 0}")
+    }
+
+    fun setKeepScreenOn(enabled: Boolean, context: Context? = null) {
+        val v = if (enabled) 1 else 0
+        tryPutSystemInt(context, "keep_screen_on", v)
+        sendBridgeCommandAsync("AWAKE $v")
+    }
+
+    fun setNightLight(enabled: Boolean) {
+        sendBridgeCommandAsync("NIGHT ${if (enabled) 1 else 0}")
+    }
+
+    fun setBatterySaver(enabled: Boolean) {
+        sendBridgeCommandAsync("SAVER ${if (enabled) 1 else 0}")
+    }
+
+    fun setAirplaneMode(enabled: Boolean) {
+        sendBridgeCommandAsync("AIRPLANE ${if (enabled) 1 else 0}")
+    }
+
+    fun setFocusLock(enabled: Boolean, context: Context? = null) {
+        val v = if (enabled) 1 else 0
+        tryPutSystemInt(context, "screen_focus_lock", v)
+        sendBridgeCommandAsync("FOCUSLOCK $v")
+    }
+
+    fun takeScreenshot() {
+        sendBridgeCommandAsync("SCREENSHOT")
+    }
+
+    fun setRefreshRate(hz: Int, context: Context? = null) {
+        val target = if (hz >= 120) 120 else 60
+        if (context != null && Settings.System.canWrite(context)) {
+            try {
+                Settings.System.putFloat(context.contentResolver, "min_refresh_rate", target.toFloat())
+                Settings.System.putFloat(context.contentResolver, "peak_refresh_rate", target.toFloat())
+            } catch (_: Throwable) {
+            }
+        }
+        sendBridgeCommandAsync("REFRESH $target")
+    }
+
+    fun setPanelBacklight(panelIndex: Int, normalized: Float, context: Context? = null) {
+        // panel0-backlight max = 8191 (Top Display 0)
+        // panel1-backlight max = 3445 (Bottom Display 2)
+        val clamped = normalized.coerceIn(0.02f, 1.0f)
+        val maxVal = readPanelMaxBacklight(panelIndex)
+        val raw = (clamped * maxVal).toInt().coerceIn(1, maxVal)
+        if (context != null && Settings.System.canWrite(context)) {
+            try {
+                if (panelIndex == 1) {
+                    val lvl = (clamped * 100f).toInt().coerceIn(1, 100)
+                    Settings.System.putInt(context.contentResolver, "dual_screen_brightness_level", lvl)
+                } else {
+                    val lvl = (clamped * 255f).toInt().coerceIn(4, 255)
+                    Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, lvl)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        sendBridgeCommandAsync("BRIGHTNESS $panelIndex $raw")
+    }
+
+    private fun tryPutSystemInt(context: Context?, key: String, value: Int) {
+        if (context != null && Settings.System.canWrite(context)) {
+            try {
+                Settings.System.putInt(context.contentResolver, key, value)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * Exports the embedded `assets/rpduo_sec_statusbar.sh` script to public Downloads
+     * (`Download/rpduo_sec_statusbar.sh`) with guaranteed Unix LF line endings so it can
+     * be selected directly in Retroid Handheld Settings -> Advanced -> Run script as Root.
+     */
+    fun exportScriptToDownloads(context: Context): Result<String> {
+        return try {
+            val rawText = context.assets.open(SCRIPT_ASSET_NAME)
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            val unixBytes = rawText.replace("\r\n", "\n").replace("\r", "\n").toByteArray(Charsets.UTF_8)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+                // Remove any previous copy we own so MediaStore doesn't rename to " (1).sh"
+                resolver.delete(
+                    collection,
+                    "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                    arrayOf(SCRIPT_DOWNLOAD_NAME)
+                )
+
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, SCRIPT_DOWNLOAD_NAME)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/x-sh")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+
+                val uri = resolver.insert(collection, values)
+                    ?: return Result.failure(RuntimeException("Failed to create file in Downloads"))
+
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(unixBytes)
+                    out.flush()
+                } ?: return Result.failure(RuntimeException("Failed to open output stream for Downloads"))
+
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+
+                Result.success("/sdcard/Download/$SCRIPT_DOWNLOAD_NAME")
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                dir.mkdirs()
+                val outFile = File(dir, SCRIPT_DOWNLOAD_NAME)
+                outFile.writeBytes(unixBytes)
+                Result.success(outFile.absolutePath)
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    /**
+     * Opens Retroid Handheld Settings (`com.rp.settings/com.ro.settings.activity.MainSettingsActivity`)
+     * where the user can go to Advanced -> Run script as Root.
+     */
+    fun openHandheldSettings(context: Context): Boolean {
+        val candidates = listOf(
+            Intent().apply {
+                component = ComponentName(
+                    "com.rp.settings",
+                    "com.ro.settings.activity.MainSettingsActivity"
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent("com.android.settings.action.EXTRA_SETTINGS").apply {
+                `package` = "com.rp.settings"
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (intent in candidates) {
+            try {
+                context.startActivity(intent)
+                return true
+            } catch (_: Throwable) {
+            }
+        }
+        return false
+    }
+}
