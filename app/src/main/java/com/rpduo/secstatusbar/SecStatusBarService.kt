@@ -66,13 +66,17 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         private const val OLD_CHANNEL_ID = "rpduo_sec_statusbar"
         private const val NOTIF_ID = 1002
         private const val TARGET_DISPLAY_ID = SystemControls.TARGET_DISPLAY_ID
-        private const val BAR_HEIGHT_DP = 24f // 48px @ 320dpi (matches NavigationBar2)
+        private const val BAR_HEIGHT_DP = 28f // 56px @ 320dpi — comfortable top-edge swipe strip
         private const val PREFS_NOTIF = "rpduo_notif_prefs"
         private const val KEY_MUTED_PACKAGES = "muted_packages"
         const val EXTRA_OPEN_SHADE = "open_shade"
 
         @Volatile
         var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var activeOverlayType: Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             private set
     }
 
@@ -83,10 +87,35 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
 
     private var secContext: Context? = null
     private var secWm: WindowManager? = null
+    private var overlayWindowType: Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
     private var secDisplayWidth = 1280
     private var secDisplayHeight = 960
     private var panelHeightPx = 880
     private lateinit var palette: ThemePalette
+
+    private val accessibilityConnListener: (Boolean) -> Unit = { _ ->
+        mainHandler.post {
+            if (isRunning) {
+                reattachToSecondaryDisplay()
+            }
+        }
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {
+            if (displayId == TARGET_DISPLAY_ID) {
+                mainHandler.post { reattachToSecondaryDisplay() }
+            }
+        }
+
+        override fun onDisplayRemoved(displayId: Int) {}
+
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == TARGET_DISPLAY_ID) {
+                mainHandler.post { syncSecondaryDisplayBounds() }
+            }
+        }
+    }
 
     // Top status bar views (outer strip catches top-edge swipes; inner visual bar auto-hides when closed)
     private var barView: FrameLayout? = null
@@ -227,6 +256,8 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         }
 
         SecNotificationListener.addListener(this)
+        SecScreenshotService.addConnectionListener(accessibilityConnListener)
+        getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, mainHandler)
         attachToSecondaryDisplay()
         mainHandler.post(tickRunnable)
     }
@@ -237,6 +268,8 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         cancelBarAutoHide()
         currentAnimator?.cancel()
         SecNotificationListener.removeListener(this)
+        SecScreenshotService.removeConnectionListener(accessibilityConnListener)
+        try { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) } catch (_: Throwable) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(configReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(shadeTriggerReceiver) } catch (_: Throwable) {}
@@ -299,15 +332,44 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         return dm.displays.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY }
     }
 
-    private fun attachToSecondaryDisplay() {
-        if (!Settings.canDrawOverlays(this)) return
-        val display2 = findSecondaryDisplay() ?: return
-        val ctx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            createWindowContext(display2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
-        } else {
-            createDisplayContext(display2)
+    private fun reattachToSecondaryDisplay() {
+        val wasOpen = shadeOpen
+        currentAnimator?.cancel()
+        shadeOpen = false
+        shadeTouchable = false
+        currentShadeFraction = 0f
+        detachViews()
+        attachToSecondaryDisplay()
+        if (wasOpen) {
+            animateShadeTo(open = true, velocityY = 0f)
         }
-        val wm = ctx.getSystemService(WindowManager::class.java)
+    }
+
+    private fun syncSecondaryDisplayBounds() {
+        val display2 = findSecondaryDisplay() ?: return
+        val realSize = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        display2.getRealSize(realSize)
+        val newW = (realSize.x.takeIf { it > 0 } ?: display2.mode.physicalWidth).coerceAtLeast(640)
+        val newH = (realSize.y.takeIf { it > 0 } ?: display2.mode.physicalHeight).coerceAtLeast(480)
+        if (newW == secDisplayWidth && newH == secDisplayHeight) return
+        secDisplayWidth = newW
+        secDisplayHeight = newH
+        panelHeightPx = (secDisplayHeight * 0.94f).roundToInt()
+        val wm = secWm ?: return
+        barParams?.let { bp ->
+            bp.width = secDisplayWidth
+            barView?.let { bv -> try { wm.updateViewLayout(bv, bp) } catch (_: Throwable) {} }
+        }
+        shadeParams?.let { sp ->
+            sp.width = secDisplayWidth
+            sp.height = secDisplayHeight
+            shadeRoot?.let { sr -> try { wm.updateViewLayout(sr, sp) } catch (_: Throwable) {} }
+        }
+    }
+
+    private fun attachToSecondaryDisplay() {
+        val display2 = findSecondaryDisplay() ?: return
         val realSize = android.graphics.Point()
         @Suppress("DEPRECATION")
         display2.getRealSize(realSize)
@@ -315,16 +377,55 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         secDisplayWidth = (realSize.x.takeIf { it > 0 } ?: mode.physicalWidth).coerceAtLeast(640)
         secDisplayHeight = (realSize.y.takeIf { it > 0 } ?: mode.physicalHeight).coerceAtLeast(480)
         panelHeightPx = (secDisplayHeight * 0.94f).roundToInt()
+
+        // Prefer TYPE_ACCESSIBILITY_OVERLAY when SecScreenshotService is connected:
+        // sits above TYPE_APPLICATION_OVERLAY, TYPE_PRESENTATION, and fullscreen/dual-screen games,
+        // and is immune to HIDE_NON_SYSTEM_OVERLAY_WINDOWS!
+        val a11yCtx = SecScreenshotService.createDisplay2OverlayContext(display2)
+        if (a11yCtx != null) {
+            try {
+                val wm = a11yCtx.getSystemService(WindowManager::class.java)
+                overlayWindowType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                activeOverlayType = overlayWindowType
+                secContext = a11yCtx
+                secWm = wm
+                palette = ThemePalette.resolve(a11yCtx)
+                buildAndAddBar(a11yCtx, wm)
+                buildAndAddShade(a11yCtx, wm)
+                finishAttach()
+                return
+            } catch (_: Throwable) {
+                detachViews()
+            }
+        }
+
+        if (!Settings.canDrawOverlays(this)) return
+        val ctx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            createWindowContext(display2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        } else {
+            createDisplayContext(display2)
+        }
+        val wm = ctx.getSystemService(WindowManager::class.java)
+        overlayWindowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        activeOverlayType = overlayWindowType
         secContext = ctx
         secWm = wm
         palette = ThemePalette.resolve(ctx)
 
         buildAndAddBar(ctx, wm)
         buildAndAddShade(ctx, wm)
+        finishAttach()
+    }
+
+    private fun finishAttach() {
         updateBarMetrics()
         syncHardwareStatesAsync()
         onNotificationsChanged(SecNotificationListener.latestItems)
         onMediaChanged(SecNotificationListener.latestMedia)
+        try {
+            sendBroadcast(Intent(ShellBridgeProtocol.ACTION_BRIDGE_CHANGED).setPackage(packageName))
+        } catch (_: Throwable) {
+        }
     }
 
     private fun refreshThemePalette() {
@@ -369,7 +470,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         return WindowManager.LayoutParams(
             secDisplayWidth,
             height,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            overlayWindowType,
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -378,6 +479,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             y = 0
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 fitInsetsTypes = 0
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
             if (blurBehind && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 blurBehindRadius = 32
@@ -603,7 +705,13 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     isDraggingTopBar = false
 
                     val isQuickTap = dy < ShadeUi.dpF(ctx, 10f) && ev.actionMasked == MotionEvent.ACTION_UP
-                    val shouldOpen = isQuickTap || vy > 700f || (vy > -400f && dy >= panelHeightPx * 0.18f)
+                    // In immersive fullscreen apps, Android's [Gesture Monitor] edge-swipe often pilfers
+                    // the top-edge touch after ~15-40px and sends ACTION_CANCEL to our strip — open the shade
+                    // if the user was already dragging downward!
+                    val pilferedDownSwipe = ev.actionMasked == MotionEvent.ACTION_CANCEL &&
+                        (dy >= ShadeUi.dpF(ctx, 10f) || vy > 300f)
+                    val shouldOpen = isQuickTap || pilferedDownSwipe || vy > 600f ||
+                        (vy > -400f && dy >= panelHeightPx * 0.14f)
                     if (shouldOpen) {
                         container.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         hideTopBarNow()

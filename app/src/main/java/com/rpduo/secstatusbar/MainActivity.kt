@@ -99,7 +99,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(palette.textPrimary)
         })
         titleCol.addView(TextView(this).apply {
-            text = "100% Rootless Android 16 Shade for Display 2 • v2.0.1"
+            text = "100% Rootless Android 16 Shade for Display 2 • v2.0.2"
             textSize = 12f
             setTextColor(palette.textSecondary)
         })
@@ -494,6 +494,11 @@ class MainActivity : AppCompatActivity() {
         val secureOk = SystemControls.hasWriteSecureSettings(this)
         val shellBridgeStr = ShellBridgeClient.statusLabel()
         val svcStr = if (SecStatusBarService.isRunning) "RUNNING" else "STOPPED"
+        val layerStr = if (SecStatusBarService.activeOverlayType == android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
+            "A11Y_OVERLAY (fullscreen-proof)"
+        } else {
+            "APP_OVERLAY"
+        }
 
         statusText.text =
             "Overlay permission : ${if (overlayOk) "GRANTED" else "MISSING"}\n" +
@@ -502,6 +507,6 @@ class MainActivity : AppCompatActivity() {
             "DND / Screenshot   : ${if (dndOk) "DND OK" else "DND Opt"} • ${if (shotOk) "Shot OK" else "Shot Opt"}\n" +
             "Night / Saver perm : ${if (secureOk) "GRANTED" else "Optional (ADB)"}\n" +
             "Shell bridge (2000): $shellBridgeStr\n" +
-            "Display 2 bar      : $svcStr • Display 2 (1280x960)"
+            "Display 2 bar      : $svcStr • $layerStr"
     }
 }

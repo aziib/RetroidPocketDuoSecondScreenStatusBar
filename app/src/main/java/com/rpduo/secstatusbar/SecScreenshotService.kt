@@ -2,6 +2,7 @@ package com.rpduo.secstatusbar
 
 import android.accessibilityservice.AccessibilityService
 import android.content.ContentValues
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -11,12 +12,14 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.view.Display
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.max
 
 /**
@@ -38,8 +41,44 @@ class SecScreenshotService : AccessibilityService() {
         @Volatile
         private var instanceRef: WeakReference<SecScreenshotService>? = null
 
+        private val connectionListeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
+
         val isConnected: Boolean
             get() = instanceRef?.get() != null
+
+        fun addConnectionListener(listener: (Boolean) -> Unit) {
+            connectionListeners.add(listener)
+        }
+
+        fun removeConnectionListener(listener: (Boolean) -> Unit) {
+            connectionListeners.remove(listener)
+        }
+
+        /**
+         * Creates a TYPE_ACCESSIBILITY_OVERLAY context bound to Display 2.
+         * TYPE_ACCESSIBILITY_OVERLAY sits above TYPE_APPLICATION_OVERLAY, TYPE_PRESENTATION,
+         * and fullscreen/dual-screen games, and is never hidden by HIDE_NON_SYSTEM_OVERLAY_WINDOWS.
+         */
+        fun createDisplay2OverlayContext(display2: Display): Context? {
+            val svc = instanceRef?.get() ?: return null
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    svc.createWindowContext(
+                        display2,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        null
+                    )
+                } else {
+                    svc.createDisplayContext(display2)
+                }
+            } catch (_: Throwable) {
+                try {
+                    svc.createDisplayContext(display2)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }
 
         fun capture(target: CaptureTarget, onFinished: ((Boolean, String) -> Unit)? = null): Boolean {
             val svc = instanceRef?.get() ?: return false
@@ -54,10 +93,12 @@ class SecScreenshotService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
+        connectionListeners.forEach { it(true) }
     }
 
     override fun onDestroy() {
         instanceRef = null
+        connectionListeners.forEach { it(false) }
         super.onDestroy()
     }
 

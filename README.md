@@ -28,7 +28,7 @@
 
 Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single status bar and pull-down notification shade on the top display (`displayId = 0`). The bottom 4:3 screen (`displayId = 2`, `1280×960 @ 320dpi`) has a navigation bar, but **no status bar and no pull-down Quick Settings or Notifications shade**.
 
-**RP Duo Sec StatusBar v2.0.1** adds a native-feeling, 120fps, **100% rootless Android 16 Material You 4:3 Split Shade** directly on Display 2 — with zero root scripts and zero tampering with Display 0 notifications.
+**RP Duo Sec StatusBar v2.0.2** adds a native-feeling, 120fps, **100% rootless Android 16 Material You 4:3 Split Shade** directly on Display 2 — working reliably even over fullscreen immersive games and dual-screen apps (`PPSSPP Duo`, `melonDS`, `Eden Duo`, `Balatro`), with zero root scripts and zero tampering with Display 0 notifications.
 
 ---
 
@@ -65,6 +65,7 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
   - **Hide** — Hide a single notification on Display 2 only (Display 0 stays completely untouched).
   - **Hide App** — Mute an app's notifications on Display 2 only (persisted locally; restore anytime via the **`Hidden (N)`** button in the header).
   - **App Info** & **Dismiss**.
+- **Fullscreen & Dual-Screen App Swipe-Down Everywhere** — Automatically upgrades to `TYPE_ACCESSIBILITY_OVERLAY` (immune to `HIDE_NON_SYSTEM_OVERLAY_WINDOWS` and above `TYPE_PRESENTATION` / fullscreen games), handles Android 16's `[Gesture Monitor] edge-swipe` touch pilfering cleanly, and includes a rootless `uid=2000` hardware `fts_ts_sec` top-edge swipe watcher so you can pull down notifications over any fullscreen or dual-screen game.
 - **Auto-Hiding Top Horizontal Bar** — Completely invisible when closed so launchers and games remain 100% unobstructed; smoothly reveals only when pulling down from the top edge.
 - **120fps Velocity-Tracked Animations** — Hardware-layered 1:1 pull-down & pull-up tracking with Material 3 Emphasized Decelerate physics.
 
@@ -74,7 +75,7 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 
 ### 1. Download & Install the APK
 1. Download the latest signed APK from [**Releases**](https://github.com/aziib/RetroidPocketDuoSecondScreenStatusBar/releases/latest).
-2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v2.0.1.apk`).
+2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v2.0.2.apk`).
 
 ### 2. Rootless Setup (No Root Script!)
 1. Launch **RP Duo Sec StatusBar**.

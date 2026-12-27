@@ -18,21 +18,25 @@ import android.os.Looper
 import android.os.Parcel
 import android.os.Process
 import rikka.shizuku.Shizuku
+import java.io.File
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 /**
- * Shared 100% rootless uid=2000 (shell) Binder protocol for Retroid Pocket Duo OEM Settings.System keys.
- *
- * Android 16's SettingsProvider blocks third-party apps (even with WRITE_SETTINGS + WRITE_SECURE_SETTINGS)
- * from mutating non-public Settings.System keys via enforceRestrictedSystemSettingsMutationForCallingPackage().
- * Calling SettingsProvider as uid=2000 (shell) — via either Shizuku (Wireless Debugging, zero root/PC)
- * or our standalone ADB shell helper (app_process as uid=2000, zero root) — is officially allowed by AOSP.
+ * Shared 100% rootless uid=2000 (shell) Binder protocol for Retroid Pocket Duo:
+ * 1. Writes allowlisted OEM Settings.System keys (Bottom Volume, Refresh Rate, Fan, Perf, Awake, Focus Lock).
+ * 2. Watches Display 2's hardware touchscreen (`fts_ts_sec`) as uid=2000 (group `input`, zero root!)
+ *    so top-edge swipe-down opens the shade even over fullscreen immersive games & dual-screen apps.
  */
 object ShellBridgeProtocol {
     const val DESCRIPTOR = "com.rpduo.secstatusbar.IShellSettings"
     const val AUTHORITY = "com.rpduo.secstatusbar.shellbridge"
     const val METHOD_REGISTER_BINDER = "register_binder"
+    const val METHOD_OPEN_SHADE = "open_shade"
     const val EXTRA_BINDER = "binder"
     const val ACTION_BRIDGE_CHANGED = "com.rpduo.secstatusbar.ACTION_BRIDGE_CHANGED"
 
@@ -57,6 +61,183 @@ object ShellBridgeProtocol {
     fun isAllowed(key: String, value: String): Boolean {
         return key in ALLOWED_SYSTEM_KEYS && NUMERIC_RE.matches(value)
     }
+
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    fun callAppProvider(method: String, extras: Bundle? = null): Pair<Bundle?, IBinder?> {
+        return try {
+            val amClass = Class.forName("android.app.ActivityManager")
+            val iAm = amClass.getMethod("getService").invoke(null) ?: return null to null
+            val token = Binder()
+            val getCp = iAm.javaClass.methods.firstOrNull { m ->
+                m.name == "getContentProviderExternal" && m.parameterTypes.size == 4
+            } ?: return null to null
+            val holder = getCp.invoke(iAm, AUTHORITY, 0, token, "*rpduo*") ?: return null to null
+            val provider = holder.javaClass.getField("provider").get(holder) ?: return null to null
+
+            val attr = AttributionSource.Builder(Process.myUid())
+                .setPackageName(if (Process.myUid() == Process.SHELL_UID) "com.android.shell" else "android")
+                .build()
+            val callMethod = provider.javaClass.methods.firstOrNull { m ->
+                m.name == "call" && m.parameterTypes.size == 5 &&
+                    m.parameterTypes[0] == AttributionSource::class.java
+            } ?: return null to null
+
+            val res = callMethod.invoke(provider, attr, AUTHORITY, method, null, extras) as? Bundle
+            val asBinderMethod = provider.javaClass.methods.firstOrNull { it.name == "asBinder" }
+            val providerBinder = asBinderMethod?.invoke(provider) as? IBinder
+            res to providerBinder
+        } catch (_: Throwable) {
+            null to null
+        }
+    }
+}
+
+/**
+ * Rootless `uid=2000` (group `input`) hardware top-edge swipe watcher for Display 2 (`fts_ts_sec`).
+ * Blocks cleanly on kernel `read()` (0% idle CPU) and triggers METHOD_OPEN_SHADE whenever
+ * the user swipes down from the top bezel (`startY <= 84px`, `dy >= 84px`, `dy > |dx| * 1.2`),
+ * working reliably over every fullscreen game, emulator, and dual-screen `Presentation` app.
+ */
+class SecTouchSwipeWatcher(private val activeFlag: AtomicBoolean) {
+
+    companion object {
+        private const val EV_ABS = 3
+        private const val EV_KEY = 1
+        private const val CODE_MT_SLOT = 0x2f
+        private const val CODE_MT_POS_X = 0x35
+        private const val CODE_MT_POS_Y = 0x36
+        private const val CODE_MT_TRACKING_ID = 0x39
+        private const val CODE_BTN_TOUCH = 0x14a
+
+        private const val TOP_EDGE_MAX_Y = 84
+        private const val MIN_SWIPE_DY = 84
+        private const val DEBOUNCE_MS = 650L
+    }
+
+    private var workerThread: Thread? = null
+
+    fun start() {
+        if (workerThread != null) return
+        val t = Thread({ runLoop() }, "RPDuoSecTouchWatcher")
+        t.isDaemon = true
+        workerThread = t
+        t.start()
+    }
+
+    private fun findSecondaryTouchDevice(): File? {
+        val sysInput = File("/sys/class/input")
+        val entries = sysInput.listFiles() ?: return null
+        for (entry in entries) {
+            val name = entry.name
+            if (!name.startsWith("event")) continue
+            val devName = try {
+                File(entry, "device/name").readText().trim()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (devName == "fts_ts_sec") {
+                val dev = File("/dev/input/$name")
+                if (dev.exists() && dev.canRead()) return dev
+            }
+        }
+        return null
+    }
+
+    private fun runLoop() {
+        val buf = ByteArray(24) // 64-bit Linux struct input_event (24 bytes)
+        val bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
+
+        while (activeFlag.get()) {
+            val dev = findSecondaryTouchDevice()
+            if (dev == null) {
+                try {
+                    Thread.sleep(5000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                continue
+            }
+
+            var currentSlot = 0
+            var tracking = false
+            var startX = -1
+            var startY = -1
+            var curX = -1
+            var curY = -1
+            var triggered = false
+            var lastTriggerMs = 0L
+
+            try {
+                FileInputStream(dev).use { fis ->
+                    while (activeFlag.get()) {
+                        var off = 0
+                        while (off < 24) {
+                            val n = fis.read(buf, off, 24 - off)
+                            if (n < 0) break
+                            off += n
+                        }
+                        if (off < 24) break
+
+                        val type = bb.getShort(16).toInt() and 0xFFFF
+                        val code = bb.getShort(18).toInt() and 0xFFFF
+                        val value = bb.getInt(20)
+
+                        if (type == EV_ABS) {
+                            when (code) {
+                                CODE_MT_SLOT -> currentSlot = value
+                                CODE_MT_TRACKING_ID -> if (currentSlot == 0) {
+                                    if (value >= 0) {
+                                        tracking = true
+                                        startX = -1
+                                        startY = -1
+                                        curX = -1
+                                        curY = -1
+                                        triggered = false
+                                    } else {
+                                        tracking = false
+                                        triggered = false
+                                        startY = -1
+                                    }
+                                }
+                                CODE_MT_POS_X -> if (currentSlot == 0 && tracking) {
+                                    curX = value
+                                    if (startX < 0) startX = value
+                                }
+                                CODE_MT_POS_Y -> if (currentSlot == 0 && tracking) {
+                                    curY = value
+                                    if (startY < 0) startY = value
+                                    if (!triggered && startY in 0..TOP_EDGE_MAX_Y) {
+                                        val dy = curY - startY
+                                        val dx = if (startX >= 0 && curX >= 0) abs(curX - startX) else 0
+                                        if (dy >= MIN_SWIPE_DY && dy > (dx * 1.2f)) {
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastTriggerMs >= DEBOUNCE_MS) {
+                                                lastTriggerMs = now
+                                                triggered = true
+                                                ShellBridgeProtocol.callAppProvider(
+                                                    ShellBridgeProtocol.METHOD_OPEN_SHADE
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (type == EV_KEY && code == CODE_BTN_TOUCH && value == 0) {
+                            tracking = false
+                            triggered = false
+                            startY = -1
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                try {
+                    Thread.sleep(3000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -64,10 +245,19 @@ object ShellBridgeProtocol {
  * (either Shizuku's UserService or ShellSettingsHelper launched via adb app_process).
  */
 open class ShellSettingsBinder(
+    private val activeFlag: AtomicBoolean = AtomicBoolean(true),
     private val onShutdownRequested: (() -> Unit)? = null
 ) : Binder() {
 
     private var cachedSettingsProvider: Any? = null
+    private val touchWatcher = SecTouchSwipeWatcher(activeFlag)
+
+    init {
+        val uid = Process.myUid()
+        if (uid == Process.SHELL_UID || uid == Process.ROOT_UID) {
+            touchWatcher.start()
+        }
+    }
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         return when (code) {
@@ -93,6 +283,7 @@ open class ShellSettingsBinder(
             ShellBridgeProtocol.TX_SHUTDOWN -> {
                 data.enforceInterface(ShellBridgeProtocol.DESCRIPTOR)
                 reply?.writeNoException()
+                activeFlag.set(false)
                 onShutdownRequested?.invoke()
                 true
             }
@@ -174,8 +365,6 @@ class ShizukuSettingsUserService : ShellSettingsBinder()
 
 /**
  * Standalone rootless ADB shell helper (`uid=2000`, NO root, NO Shizuku app required).
- * Launch once via:
- *   adb shell 'APK=$(pm path com.rpduo.secstatusbar | head -n1 | cut -d: -f2); nohup app_process -Djava.class.path="$APK" /system/bin com.rpduo.secstatusbar.ShellSettingsHelper >/dev/null 2>&1 &'
  */
 object ShellSettingsHelper {
     private val running = AtomicBoolean(true)
@@ -186,29 +375,37 @@ object ShellSettingsHelper {
             @Suppress("DEPRECATION")
             Looper.prepareMainLooper()
         }
-        val binder = ShellSettingsBinder(onShutdownRequested = {
-            running.set(false)
-            Thread {
-                try {
-                    Thread.sleep(100L)
-                } catch (_: Throwable) {
-                }
-                System.exit(0)
-            }.start()
-        })
+        val binder = ShellSettingsBinder(
+            activeFlag = running,
+            onShutdownRequested = {
+                running.set(false)
+                Thread {
+                    try {
+                        Thread.sleep(100L)
+                    } catch (_: Throwable) {
+                    }
+                    System.exit(0)
+                }.start()
+            }
+        )
 
-        // Keep delivering the Binder to com.rpduo.secstatusbar whenever the app starts or restarts.
         val deliverThread = Thread({
             var lastAppBinder: IBinder? = null
             while (running.get()) {
                 try {
                     val alive = lastAppBinder?.isBinderAlive == true
                     if (!alive) {
-                        val delivered = deliverBinderToApp(binder)
-                        if (delivered != null) {
-                            lastAppBinder = delivered
+                        val extras = Bundle().apply {
+                            putBinder(ShellBridgeProtocol.EXTRA_BINDER, binder)
+                        }
+                        val (res, providerBinder) = ShellBridgeProtocol.callAppProvider(
+                            ShellBridgeProtocol.METHOD_REGISTER_BINDER,
+                            extras
+                        )
+                        if (res?.getBoolean("ok", false) == true && providerBinder != null) {
+                            lastAppBinder = providerBinder
                             try {
-                                delivered.linkToDeath({ lastAppBinder = null }, 0)
+                                providerBinder.linkToDeath({ lastAppBinder = null }, 0)
                             } catch (_: Throwable) {
                                 lastAppBinder = null
                             }
@@ -229,51 +426,10 @@ object ShellSettingsHelper {
 
         Looper.loop()
     }
-
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-    private fun deliverBinderToApp(helperBinder: IBinder): IBinder? {
-        return try {
-            val amClass = Class.forName("android.app.ActivityManager")
-            val iAm = amClass.getMethod("getService").invoke(null) ?: return null
-            val token = Binder()
-            val getCp = iAm.javaClass.methods.firstOrNull { m ->
-                m.name == "getContentProviderExternal" && m.parameterTypes.size == 4
-            } ?: return null
-            val holder = getCp.invoke(iAm, ShellBridgeProtocol.AUTHORITY, 0, token, "*rpduo*")
-                ?: return null
-            val provider = holder.javaClass.getField("provider").get(holder) ?: return null
-
-            val extras = Bundle().apply {
-                putBinder(ShellBridgeProtocol.EXTRA_BINDER, helperBinder)
-            }
-            val attr = AttributionSource.Builder(Process.myUid())
-                .setPackageName(if (Process.myUid() == Process.SHELL_UID) "com.android.shell" else "android")
-                .build()
-            val callMethod = provider.javaClass.methods.firstOrNull { m ->
-                m.name == "call" && m.parameterTypes.size == 5 &&
-                    m.parameterTypes[0] == AttributionSource::class.java
-            } ?: return null
-
-            val res = callMethod.invoke(
-                provider,
-                attr,
-                ShellBridgeProtocol.AUTHORITY,
-                ShellBridgeProtocol.METHOD_REGISTER_BINDER,
-                null,
-                extras
-            ) as? Bundle
-
-            val asBinderMethod = provider.javaClass.methods.firstOrNull { it.name == "asBinder" }
-            val providerBinder = asBinderMethod?.invoke(provider) as? IBinder
-            if (res?.getBoolean("ok", false) == true) providerBinder else null
-        } catch (_: Throwable) {
-            null
-        }
-    }
 }
 
 /**
- * Receives the rootless uid=2000 Binder from ShellSettingsHelper.
+ * Receives the rootless uid=2000 Binder and hardware top-edge swipe triggers from ShellSettingsHelper.
  * Strictly rejects every caller except uid=2000 (shell) or uid=0 (root).
  */
 class ShellBinderProvider : ContentProvider() {
@@ -282,14 +438,25 @@ class ShellBinderProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val callerUid = Binder.getCallingUid()
         if (callerUid != Process.SHELL_UID && callerUid != Process.ROOT_UID) {
-            throw SecurityException("Only uid=2000 (shell) may register the settings helper binder")
+            throw SecurityException("Only uid=2000 (shell) may call this provider")
         }
         val res = Bundle()
-        if (method == ShellBridgeProtocol.METHOD_REGISTER_BINDER) {
-            val binder = extras?.getBinder(ShellBridgeProtocol.EXTRA_BINDER)
-            if (binder != null && binder.isBinderAlive) {
-                ShellBridgeClient.setAdbHelperBinder(context, binder)
-                res.putBoolean("ok", true)
+        when (method) {
+            ShellBridgeProtocol.METHOD_REGISTER_BINDER -> {
+                val binder = extras?.getBinder(ShellBridgeProtocol.EXTRA_BINDER)
+                if (binder != null && binder.isBinderAlive) {
+                    ShellBridgeClient.setAdbHelperBinder(context, binder)
+                    res.putBoolean("ok", true)
+                }
+            }
+            ShellBridgeProtocol.METHOD_OPEN_SHADE -> {
+                val ctx = context
+                if (ctx != null) {
+                    ctx.sendBroadcast(
+                        Intent(SystemControls.ACTION_OPEN_SHADE).setPackage(ctx.packageName)
+                    )
+                    res.putBoolean("ok", true)
+                }
             }
         }
         return res
@@ -381,7 +548,6 @@ object ShellBridgeClient {
         if (context != null) appContext = context.applicationContext
         val old = adbHelperBinder
         if (old != null && old !== newBinder && old.isBinderAlive) {
-            // Gracefully shut down superseded duplicate helper process
             try {
                 val data = Parcel.obtain()
                 val reply = Parcel.obtain()
@@ -453,7 +619,7 @@ object ShellBridgeClient {
                 .daemon(false)
                 .processNameSuffix("shizuku_settings")
                 .debuggable(false)
-                .version(1)
+                .version(2)
             Shizuku.bindUserService(args, shizukuConn)
         } catch (_: Throwable) {
             shizukuBinding = false
@@ -472,10 +638,10 @@ object ShellBridgeClient {
 
     fun statusLabel(): String {
         val shiz = shizukuServiceBinder
-        if (shiz != null && shiz.isBinderAlive) return "CONNECTED (Shizuku uid=2000)"
+        if (shiz != null && shiz.isBinderAlive) return "CONNECTED (Shizuku + Touch)"
         val adb = adbHelperBinder
-        if (adb != null && adb.isBinderAlive) return "CONNECTED (ADB Shell uid=2000)"
-        if (isShizukuAvailable()) return "Shizuku running (tap Grant Shizuku)"
+        if (adb != null && adb.isBinderAlive) return "CONNECTED (ADB Shell + Touch)"
+        if (isShizukuAvailable()) return "Shizuku running (tap Connect)"
         return "Not connected (Settings fallback)"
     }
 
