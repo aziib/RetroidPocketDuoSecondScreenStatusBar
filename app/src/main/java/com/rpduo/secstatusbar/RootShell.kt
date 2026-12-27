@@ -118,6 +118,12 @@ object RootShell {
     fun setFanMode(mode: Int, context: Context? = null): Boolean {
         // Retroid Pocket Duo fan_mode: 0=Off, 1=Quiet, 4=Smart, 5=Sport
         val ok = tryPutSystemInt(context, "fan_mode", mode)
+        if (ok && context != null) {
+            try {
+                context.sendBroadcast(Intent("settings.notify.update.fan.ui.action"))
+            } catch (_: Throwable) {
+            }
+        }
         sendBridgeCommandAsync("FAN $mode")
         return ok
     }
@@ -147,12 +153,30 @@ object RootShell {
         return ok
     }
 
-    fun setNightLight(enabled: Boolean) {
-        sendBridgeCommandAsync("NIGHT ${if (enabled) 1 else 0}")
+    fun setNightLight(enabled: Boolean, context: Context? = null): Boolean {
+        val v = if (enabled) 1 else 0
+        var ok = false
+        if (context != null) {
+            try {
+                ok = Settings.Secure.putInt(context.contentResolver, "night_display_activated", v)
+            } catch (_: Throwable) {
+            }
+        }
+        sendBridgeCommandAsync("NIGHT $v")
+        return ok
     }
 
-    fun setBatterySaver(enabled: Boolean) {
-        sendBridgeCommandAsync("SAVER ${if (enabled) 1 else 0}")
+    fun setBatterySaver(enabled: Boolean, context: Context? = null): Boolean {
+        val v = if (enabled) 1 else 0
+        var ok = false
+        if (context != null) {
+            try {
+                ok = Settings.Global.putInt(context.contentResolver, "low_power", v)
+            } catch (_: Throwable) {
+            }
+        }
+        sendBridgeCommandAsync("SAVER $v")
+        return ok
     }
 
     fun setAirplaneMode(enabled: Boolean) {
@@ -207,7 +231,7 @@ object RootShell {
     fun setRefreshRate(hz: Int, context: Context? = null): Boolean {
         val target = if (hz >= 120) 120 else 60
         var ok = false
-        if (context != null && Settings.System.canWrite(context)) {
+        if (context != null) {
             try {
                 val a = Settings.System.putFloat(context.contentResolver, "min_refresh_rate", target.toFloat())
                 val b = Settings.System.putFloat(context.contentResolver, "peak_refresh_rate", target.toFloat())
@@ -241,7 +265,7 @@ object RootShell {
     }
 
     private fun tryPutSystemInt(context: Context?, key: String, value: Int): Boolean {
-        if (context != null && Settings.System.canWrite(context)) {
+        if (context != null) {
             try {
                 return Settings.System.putInt(context.contentResolver, key, value)
             } catch (_: Throwable) {
@@ -251,16 +275,45 @@ object RootShell {
     }
 
     /**
-     * Exports the embedded `assets/rpduo_sec_statusbar.sh` script to public Downloads
-     * (`Download/rpduo_sec_statusbar.sh`) with guaranteed Unix LF line endings so it can
-     * be selected directly in Retroid Handheld Settings -> Advanced -> Run script as Root.
+     * Stages the full multi-line root daemon script inside `/data/data/com.rpduo.secstatusbar/files/rpduo_daemon.sh`
+     * with 0755 permissions so it is accessible from the global `init`/`pservice` mount namespace.
      */
-    fun exportScriptToDownloads(context: Context): Result<String> {
+    fun stageInternalDaemonScript(context: Context): File? {
         return try {
             val rawText = context.assets.open(SCRIPT_ASSET_NAME)
                 .bufferedReader(Charsets.UTF_8)
                 .use { it.readText() }
             val unixBytes = rawText.replace("\r\n", "\n").replace("\r", "\n").toByteArray(Charsets.UTF_8)
+
+            context.filesDir.parentFile?.setExecutable(true, false)
+            context.filesDir.mkdirs()
+            context.filesDir.setReadable(true, false)
+            context.filesDir.setExecutable(true, false)
+
+            val daemonFile = File(context.filesDir, "rpduo_daemon.sh")
+            daemonFile.writeBytes(unixBytes)
+            daemonFile.setReadable(true, false)
+            daemonFile.setExecutable(true, false)
+            daemonFile
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Exports a 1-single-line launcher script to `Download/rpduo_sec_statusbar.sh`
+     * (matching Retroid Handheld Settings' line-by-line `Run script as Root` runner, like `duotune.sh`)
+     * that executes the staged `/data/data/com.rpduo.secstatusbar/files/rpduo_daemon.sh setup`.
+     */
+    fun exportScriptToDownloads(context: Context): Result<String> {
+        return try {
+            val daemonFile = stageInternalDaemonScript(context)
+                ?: return Result.failure(RuntimeException("Failed to stage internal daemon script"))
+            // Use canonical /data/data/<pkg>/files/rpduo_daemon.sh path visible in root mount namespace
+            val daemonPath = "/data/data/${context.packageName}/files/${daemonFile.name}"
+            val oneLineLauncher =
+                "/system/bin/sh $daemonPath setup </dev/null >/data/local/tmp/rpduo_secbar_boot.log 2>&1 &\n"
+            val unixBytes = oneLineLauncher.toByteArray(Charsets.UTF_8)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = context.contentResolver
@@ -269,8 +322,8 @@ object RootShell {
                 // Remove any previous copy we own so MediaStore doesn't rename to " (1).sh"
                 resolver.delete(
                     collection,
-                    "${MediaStore.Downloads.DISPLAY_NAME} = ?",
-                    arrayOf(SCRIPT_DOWNLOAD_NAME)
+                    "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?",
+                    arrayOf("rpduo_sec_statusbar%")
                 )
 
                 val values = ContentValues().apply {

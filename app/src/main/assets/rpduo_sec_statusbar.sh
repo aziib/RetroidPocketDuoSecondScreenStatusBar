@@ -42,9 +42,17 @@ log_msg() {
     echo "[$LOG_TAG] $*"
 }
 
+require_privileged() {
+    cur_uid="$(id -u)"
+    if [ "$cur_uid" != "0" ] && [ "$cur_uid" != "2000" ]; then
+        echo "ERROR: Please run as root (Handheld Settings -> Advanced -> Run script as Root) or via adb shell." >&2
+        exit 1
+    fi
+}
+
 require_root() {
     if [ "$(id -u)" != "0" ]; then
-        echo "ERROR: Please run this script as root (Handheld Settings -> Advanced -> Run script as Root)." >&2
+        echo "ERROR: Please run this command as root (Handheld Settings -> Advanced -> Run script as Root)." >&2
         exit 1
     fi
 }
@@ -109,6 +117,8 @@ grant_app_permissions() {
     appops set "$APP_PKG" WRITE_SETTINGS allow 2>/dev/null || true
     pm grant "$APP_PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
     pm grant "$APP_PKG" android.permission.BLUETOOTH_CONNECT 2>/dev/null || true
+    pm grant "$APP_PKG" android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true
+    cmd notification allow_dnd "$APP_PKG" 2>/dev/null || true
 
     # Safely append notification listener without overwriting existing ones (e.g. CocoonShell)
     current_listeners="$(settings get secure enabled_notification_listeners 2>/dev/null || true)"
@@ -167,6 +177,8 @@ case "$cmd" in
         appops set "$APP_PKG" WRITE_SETTINGS allow 2>/dev/null || true
         pm grant "$APP_PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
         pm grant "$APP_PKG" android.permission.BLUETOOTH_CONNECT 2>/dev/null || true
+        pm grant "$APP_PKG" android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true
+        cmd notification allow_dnd "$APP_PKG" 2>/dev/null || true
         cur="$(settings get secure enabled_notification_listeners 2>/dev/null || true)"
         case "$cur" in
             ""|"null") settings put secure enabled_notification_listeners "$LISTENER_COMPONENT" ;;
@@ -461,19 +473,18 @@ start_swipe_watcher_bg() {
 }
 
 cmd_setup() {
-    require_root setup
+    require_privileged
     grant_app_permissions
     start_bridge_daemon
     start_swipe_watcher_bg
 
-    # Start the companion app's Display 2 status bar service and notify the UI
-    am start-foreground-service -n "$SERVICE_COMPONENT" >/dev/null 2>&1 || true
+    # Notify companion app that bridge & permissions are active
     am broadcast -a "$ACTION_ROOT_READY" -p "$APP_PKG" --ei port "$BRIDGE_PORT" >/dev/null 2>&1 || true
-    log_msg "Setup complete! Display 2 status bar & root bridge are active."
+    log_msg "Setup complete! Display 2 status bar & bridge are active (uid=$(id -u))."
 }
 
 cmd_stop_daemons() {
-    require_root stop-daemons
+    require_privileged
     kill_pidfile "$BRIDGE_PID_FILE"
     kill_pidfile "$WATCHER_PID_FILE"
     pkill -f "nc -L -s 127.0.0.1 -p ${BRIDGE_PORT}" 2>/dev/null || true
@@ -538,8 +549,8 @@ cmd_revert() {
 case "${1:-setup}" in
     setup)         cmd_setup ;;
     status)        cmd_status ;;
-    bridge)        require_root bridge; start_bridge_daemon ;;
-    watch-swipe)   require_root watch-swipe; run_swipe_watcher_loop ;;
+    bridge)        require_privileged; start_bridge_daemon ;;
+    watch-swipe)   require_privileged; run_swipe_watcher_loop ;;
     stop-daemons)  cmd_stop_daemons ;;
     enable-decors) cmd_enable_decors ;;
     revert)        cmd_revert ;;

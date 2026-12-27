@@ -202,6 +202,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        RootShell.stageInternalDaemonScript(this)
         startForeground(NOTIF_ID, buildForegroundNotification())
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         registerReceiver(configReceiver, IntentFilter(Intent.ACTION_CONFIGURATION_CHANGED))
@@ -1243,9 +1244,10 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 }
             },
             CircledQsTileView(ctx, "night", R.drawable.ic_night_light, "Night", "Off", stateNightLight, palette) { t ->
-                if (stateRootConnected) {
-                    stateNightLight = !stateNightLight
-                    RootShell.setNightLight(stateNightLight)
+                val next = !stateNightLight
+                val wrote = RootShell.setNightLight(next, this)
+                if (stateRootConnected || wrote) {
+                    stateNightLight = next
                     t.updateState(isActive = stateNightLight, newSubtitle = if (stateNightLight) "On" else "Off")
                 } else {
                     animateShadeTo(open = false, velocityY = 0f)
@@ -1253,9 +1255,10 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 }
             },
             CircledQsTileView(ctx, "saver", R.drawable.ic_battery_saver, "Saver", "Off", stateBatterySaver, palette) { t ->
-                if (stateRootConnected) {
-                    stateBatterySaver = !stateBatterySaver
-                    RootShell.setBatterySaver(stateBatterySaver)
+                val next = !stateBatterySaver
+                val wrote = RootShell.setBatterySaver(next, this)
+                if (stateRootConnected || wrote) {
+                    stateBatterySaver = next
                     t.updateState(isActive = stateBatterySaver, newSubtitle = if (stateBatterySaver) "On" else "Off")
                 } else {
                     animateShadeTo(open = false, velocityY = 0f)
