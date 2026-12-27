@@ -109,8 +109,8 @@ class SecTouchSwipeWatcher(private val activeFlag: AtomicBoolean) {
         private const val CODE_MT_TRACKING_ID = 0x39
         private const val CODE_BTN_TOUCH = 0x14a
 
-        private const val TOP_EDGE_MAX_Y = 84
-        private const val MIN_SWIPE_DY = 84
+        private const val TOP_EDGE_MAX_Y = 64
+        private const val MIN_SWIPE_DY = 110
         private const val DEBOUNCE_MS = 650L
     }
 
@@ -209,7 +209,7 @@ class SecTouchSwipeWatcher(private val activeFlag: AtomicBoolean) {
                                     if (!triggered && startY in 0..TOP_EDGE_MAX_Y) {
                                         val dy = curY - startY
                                         val dx = if (startX >= 0 && curX >= 0) abs(curX - startX) else 0
-                                        if (dy >= MIN_SWIPE_DY && dy > (dx * 1.2f)) {
+                                        if (dy >= MIN_SWIPE_DY && dy > (dx * 1.4f)) {
                                             val now = System.currentTimeMillis()
                                             if (now - lastTriggerMs >= DEBOUNCE_MS) {
                                                 lastTriggerMs = now

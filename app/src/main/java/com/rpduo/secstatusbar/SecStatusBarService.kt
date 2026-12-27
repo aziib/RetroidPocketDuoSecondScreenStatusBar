@@ -66,7 +66,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         private const val OLD_CHANNEL_ID = "rpduo_sec_statusbar"
         private const val NOTIF_ID = 1002
         private const val TARGET_DISPLAY_ID = SystemControls.TARGET_DISPLAY_ID
-        private const val BAR_HEIGHT_DP = 28f // 56px @ 320dpi — comfortable top-edge swipe strip
+        private const val BAR_HEIGHT_DP = 24f // 48px @ 320dpi — slim top-bezel swipe-down strip
         private const val PREFS_NOTIF = "rpduo_notif_prefs"
         private const val KEY_MUTED_PACKAGES = "muted_packages"
         const val EXTRA_OPEN_SHADE = "open_shade"
@@ -212,7 +212,8 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == SystemControls.ACTION_OPEN_SHADE) {
                 mainHandler.post {
-                    if (!shadeOpen) {
+                    // Do not interrupt an active 1:1 finger drag on barView
+                    if (!shadeOpen && !isDraggingTopBar) {
                         syncHardwareStatesAsync()
                         animateShadeTo(open = true, velocityY = 0f)
                     }
@@ -662,33 +663,55 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
-        // Smooth 1:1 velocity-tracked pull-down gesture on Display 2 top edge
+        // Smooth 1:1 velocity-tracked pull-down gesture on Display 2 top edge.
+        // Deliberately requires a downward swipe (never opens on accidental taps or horizontal drags).
+        var downX = 0f
         var downY = 0f
         var dragging = false
+        var pullEngaged = false
+        var rejectedGesture = false
         var vt: VelocityTracker? = null
+        val engageSlopPx = ShadeUi.dpF(ctx, 12f)
+        val openDistPx = ShadeUi.dpF(ctx, 60f)
+        val flingMinDistPx = ShadeUi.dpF(ctx, 28f)
+        val cancelMinDistPx = ShadeUi.dpF(ctx, 22f)
 
         container.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     currentAnimator?.cancel()
                     cancelBarAutoHide()
+                    downX = ev.rawX
                     downY = ev.rawY
                     dragging = true
+                    pullEngaged = false
+                    rejectedGesture = false
                     isDraggingTopBar = true
                     vt?.recycle()
                     vt = VelocityTracker.obtain()
                     vt?.addMovement(ev)
-                    showTopBarBriefly(autoHideAfterMs = null)
                     syncHardwareStatesAsync()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     vt?.addMovement(ev)
-                    if (dragging) {
+                    if (dragging && !rejectedGesture) {
+                        val dx = abs(ev.rawX - downX)
                         val dy = (ev.rawY - downY).coerceAtLeast(0f)
-                        if (dy > 8f) {
-                            beginInteractiveDragIfNeeded()
-                            val frac = (dy / panelHeightPx.toFloat()).coerceIn(0f, 1f)
+                        if (!pullEngaged) {
+                            if (dx > engageSlopPx && dx > dy) {
+                                // Horizontal gesture near top edge — ignore so it doesn't open accidentally
+                                rejectedGesture = true
+                                hideTopBarNow()
+                            } else if (dy >= engageSlopPx && dy > dx * 1.3f) {
+                                pullEngaged = true
+                                showTopBarBriefly(autoHideAfterMs = null)
+                                beginInteractiveDragIfNeeded()
+                                val frac = ((dy - engageSlopPx) / (panelHeightPx * 0.72f)).coerceIn(0f, 1f)
+                                applyShadeFraction(frac)
+                            }
+                        } else {
+                            val frac = ((dy - engageSlopPx) / (panelHeightPx * 0.72f)).coerceIn(0f, 1f)
                             applyShadeFraction(frac)
                         }
                     }
@@ -700,24 +723,32 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     val vy = vt?.yVelocity ?: 0f
                     vt?.recycle()
                     vt = null
+                    val dx = abs(ev.rawX - downX)
                     val dy = ev.rawY - downY
+                    val wasEngaged = pullEngaged
+                    val wasRejected = rejectedGesture
                     dragging = false
+                    pullEngaged = false
+                    rejectedGesture = false
                     isDraggingTopBar = false
 
-                    val isQuickTap = dy < ShadeUi.dpF(ctx, 10f) && ev.actionMasked == MotionEvent.ACTION_UP
-                    // In immersive fullscreen apps, Android's [Gesture Monitor] edge-swipe often pilfers
-                    // the top-edge touch after ~15-40px and sends ACTION_CANCEL to our strip — open the shade
-                    // if the user was already dragging downward!
+                    // Never open on an accidental tap or horizontal brush.
+                    val isDeliberateSwipe = !wasRejected && dy > dx * 1.3f
                     val pilferedDownSwipe = ev.actionMasked == MotionEvent.ACTION_CANCEL &&
-                        (dy >= ShadeUi.dpF(ctx, 10f) || vy > 300f)
-                    val shouldOpen = isQuickTap || pilferedDownSwipe || vy > 600f ||
-                        (vy > -400f && dy >= panelHeightPx * 0.14f)
+                        isDeliberateSwipe && dy >= cancelMinDistPx && vy > 250f
+                    val completedPull = ev.actionMasked == MotionEvent.ACTION_UP &&
+                        wasEngaged && isDeliberateSwipe && vy > -350f &&
+                        (dy >= openDistPx || (dy >= flingMinDistPx && vy > 650f))
+                    val shouldOpen = completedPull || pilferedDownSwipe
+
                     if (shouldOpen) {
                         container.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         hideTopBarNow()
                         animateShadeTo(open = true, velocityY = vy)
                     } else {
-                        animateShadeTo(open = false, velocityY = vy)
+                        if (wasEngaged || shadeRoot?.visibility == View.VISIBLE) {
+                            animateShadeTo(open = false, velocityY = vy)
+                        }
                         hideTopBarNow()
                     }
                     true
