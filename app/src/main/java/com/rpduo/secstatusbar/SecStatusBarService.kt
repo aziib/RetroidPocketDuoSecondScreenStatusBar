@@ -354,6 +354,34 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         }
     }
 
+    /**
+     * Drives Display 2's DisplayPowerController directly via WindowManager.LayoutParams.screenBrightness
+     * on our persistent Display 2 overlay windows, so the Bottom Screen brightness slider works
+     * smoothly at 120fps even without the root bridge running.
+     */
+    private fun applyDisplay2WindowBrightness(normalized: Float) {
+        val wm = secWm ?: return
+        val clamped = normalized.coerceIn(0.01f, 1.0f)
+        barParams?.let { bp ->
+            bp.screenBrightness = clamped
+            barView?.let { bv ->
+                try {
+                    wm.updateViewLayout(bv, bp)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        shadeParams?.let { sp ->
+            sp.screenBrightness = clamped
+            shadeRoot?.let { sr ->
+                try {
+                    wm.updateViewLayout(sr, sp)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun buildAndAddBar(ctx: Context, wm: WindowManager) {
         val barHeightPx = ShadeUi.dp(ctx, BAR_HEIGHT_DP)
@@ -665,20 +693,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
         })
 
-        // Two Android 16 thick capsule brightness sliders
-        val bottomSlider = PillBrightnessSlider(ctx, "Bottom Screen", palette) { frac ->
-            RootShell.setPanelBacklight(1, frac, this)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                ShadeUi.dp(ctx, 32f)
-            ).apply {
-                topMargin = ShadeUi.dp(ctx, 6f)
-            }
-        }
-        bottomBrightnessSlider = bottomSlider
-        leftCol.addView(bottomSlider)
-
+        // Two Android 16 thick capsule brightness sliders (Top Screen above Bottom Screen)
         val topSlider = PillBrightnessSlider(ctx, "Top Screen", palette) { frac ->
             RootShell.setPanelBacklight(0, frac, this)
         }.apply {
@@ -691,6 +706,20 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         }
         topBrightnessSlider = topSlider
         leftCol.addView(topSlider)
+
+        val bottomSlider = PillBrightnessSlider(ctx, "Bottom Screen", palette) { frac ->
+            applyDisplay2WindowBrightness(frac)
+            RootShell.setPanelBacklight(1, frac, this)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                ShadeUi.dp(ctx, 32f)
+            ).apply {
+                topMargin = ShadeUi.dp(ctx, 6f)
+            }
+        }
+        bottomBrightnessSlider = bottomSlider
+        leftCol.addView(bottomSlider)
 
         splitBody.addView(leftCol)
 

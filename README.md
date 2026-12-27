@@ -63,7 +63,7 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 
 ### 1. Download & Install the APK
 1. Download the latest signed APK from [**Releases**](https://github.com/aziib/RetroidPocketDuoSecondScreenStatusBar/releases/latest).
-2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v1.0.0.apk`).
+2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v1.0.1.apk`).
 
 ### 2. Recommended 1-Tap Setup (via Retroid Handheld Settings)
 Stock Retroid firmware does not ship a `su` binary, so this app integrates directly with Retroid's built-in **Run script as Root**:

@@ -89,7 +89,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(palette.textPrimary)
         })
         titleCol.addView(TextView(this).apply {
-            text = "Android 16 Split Shade for Display 2 • v1.0.0"
+            text = "Android 16 Split Shade for Display 2 • v1.0.1"
             textSize = 12f
             setTextColor(palette.textSecondary)
         })

@@ -144,6 +144,13 @@ class SecNotificationListener : NotificationListenerService() {
         instanceRef = WeakReference(this)
         setupMediaSessionTracking()
         refreshAll()
+        // System-bound NotificationListenerService is allowed to start our FGS cleanly
+        if (android.provider.Settings.canDrawOverlays(this) && !SecStatusBarService.isRunning) {
+            try {
+                startForegroundService(android.content.Intent(this, SecStatusBarService::class.java))
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     override fun onListenerDisconnected() {
