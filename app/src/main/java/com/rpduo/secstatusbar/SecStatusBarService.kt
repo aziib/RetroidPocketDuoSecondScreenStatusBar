@@ -155,6 +155,8 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     private var stateBatterySaver = false
     private var stateAirplane = false
     private var stateFocusLock = false
+    private var lastSentBottomVolLevel = -1
+    private var lastBottomVolWarnMs = 0L
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -210,6 +212,7 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        ShellBridgeClient.init(this)
         loadMutedPackages()
         startForeground(NOTIF_ID, buildForegroundNotification())
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -1799,8 +1802,19 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         val am = getSystemService(AudioManager::class.java)
         val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val level = (normalized * maxVol).roundToInt().coerceIn(0, maxVol)
+        if (level == lastSentBottomVolLevel) return
+        lastSentBottomVolLevel = level
         val isHp = isHeadphonesOutputActive()
-        SystemControls.setSecondaryVolume(this, level, maxVol, isHp)
+        bgExecutor.execute {
+            val ok = SystemControls.setSecondaryVolume(this, level, maxVol, isHp)
+            if (!ok) {
+                val now = System.currentTimeMillis()
+                if (now - lastBottomVolWarnMs > 4500L) {
+                    lastBottomVolWarnMs = now
+                    showToast("Connect Shizuku or ADB Shell Helper in app for Bottom Volume")
+                }
+            }
+        }
     }
 
     /**
@@ -1819,7 +1833,9 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 0.5f
             }
             val isHp = isHeadphonesOutputActive()
-            val bottomVol = SystemControls.readSecondaryVolume(this, maxVol, isHp).toFloat() / maxVol.toFloat()
+            val bottomVolLevel = SystemControls.readSecondaryVolume(this, maxVol, isHp)
+            lastSentBottomVolLevel = bottomVolLevel
+            val bottomVol = bottomVolLevel.toFloat() / maxVol.toFloat()
 
             val wifi = try {
                 Settings.Global.getInt(contentResolver, Settings.Global.WIFI_ON, 1) != 0

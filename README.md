@@ -28,7 +28,7 @@
 
 Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single status bar and pull-down notification shade on the top display (`displayId = 0`). The bottom 4:3 screen (`displayId = 2`, `1280×960 @ 320dpi`) has a navigation bar, but **no status bar and no pull-down Quick Settings or Notifications shade**.
 
-**RP Duo Sec StatusBar v2.0.0** adds a native-feeling, 120fps, **100% rootless Android 16 Material You 4:3 Split Shade** directly on Display 2 — with zero root scripts, zero background daemons, and zero tampering with Display 0 notifications.
+**RP Duo Sec StatusBar v2.0.1** adds a native-feeling, 120fps, **100% rootless Android 16 Material You 4:3 Split Shade** directly on Display 2 — with zero root scripts and zero tampering with Display 0 notifications.
 
 ---
 
@@ -74,7 +74,7 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 
 ### 1. Download & Install the APK
 1. Download the latest signed APK from [**Releases**](https://github.com/aziib/RetroidPocketDuoSecondScreenStatusBar/releases/latest).
-2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v2.0.0.apk`).
+2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v2.0.1.apk`).
 
 ### 2. Rootless Setup (No Root Script!)
 1. Launch **RP Duo Sec StatusBar**.
@@ -85,11 +85,15 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 3. *(Optional)* Grant **DND Access** for 1-tap Do Not Disturb, and tap **Enable Screenshot Capture Service** → turn on **RP Duo Sec Screenshot** in Accessibility Settings to unlock rootless **Upper / Bottom / Both** screenshots.
 4. Tap **Start Bar** — swipe down from the top edge of Display 2 anytime!
 
-> **Optional 1-Time ADB Command (Direct OEM Hardware Toggles):**  
-> Without ADB, **Fan / Perf / Refresh Rate / Night Light / Battery Saver / Bottom Volume** gracefully fall back to opening the relevant Android/Handheld Settings screen on Display 2. If you want direct 1-tap toggling for those Retroid OEM keys (persists across reboots, still 100% rootless), run once from a PC:
-> ```bash
-> adb shell pm grant com.rpduo.secstatusbar android.permission.WRITE_SECURE_SETTINGS
-> ```
+> **Rootless Hardware Bridge (for Bottom Volume, Fan, Perf, 120Hz, Awake & Focus Lock):**  
+> On Android 16, `SettingsProvider` blocks third-party apps from directly writing custom OEM `Settings.System` keys (`secondary_screen_volume_level`, `fan_mode`, `performance_mode`, `min/peak_refresh_rate`, `keep_screen_on`, `screen_focus_lock`) unless called as `uid=2000` (`shell`), while `Night Light` and `Battery Saver` work directly once `WRITE_SECURE_SETTINGS` is granted.  
+> Choose **either** 100% rootless option to unlock all 8 controls directly inside the shade:
+> - **Option A — Shizuku (Zero Root, Zero PC):** Start [Shizuku](https://shizuku.rikka.app/) on-device via **Developer Options → Wireless Debugging**, then tap **Connect Shizuku** in RP Duo Sec StatusBar.
+> - **Option B — 1-Line Rootless ADB Shell Helper (Zero Root, No Shizuku App Needed):** Run once from a PC (or tap the command box inside the app to copy it):
+>   ```bash
+>   adb shell pm grant com.rpduo.secstatusbar android.permission.WRITE_SECURE_SETTINGS && adb shell 'APK=$(pm path com.rpduo.secstatusbar | head -n1 | cut -d: -f2); nohup app_process -Djava.class.path="$APK" /system/bin com.rpduo.secstatusbar.ShellSettingsHelper >/dev/null 2>&1 &'
+>   ```
+> Without either option, those OEM tiles still work gracefully by opening the corresponding Android / Handheld Settings screen directly on Display 2.
 
 ### 3. Gestures
 - **Open Shade:** Swipe down from the top edge of the bottom screen (Display 2).

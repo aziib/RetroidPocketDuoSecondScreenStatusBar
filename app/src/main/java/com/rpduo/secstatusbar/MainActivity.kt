@@ -4,11 +4,17 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
@@ -26,12 +32,26 @@ class MainActivity : AppCompatActivity() {
         private const val TEST_CHANNEL_ID = "rpduo_test_notifications"
         private const val EXTRA_FROM_TEST_NOTIF = "from_test_notif"
         private var testNotifSeq = 2000
+
+        const val ADB_SHELL_CMD =
+            "adb shell pm grant com.rpduo.secstatusbar android.permission.WRITE_SECURE_SETTINGS && " +
+                "adb shell 'APK=\$(pm path com.rpduo.secstatusbar | head -n1 | cut -d: -f2); " +
+                "nohup app_process -Djava.class.path=\"\$APK\" /system/bin com.rpduo.secstatusbar.ShellSettingsHelper >/dev/null 2>&1 &'"
     }
 
     private lateinit var statusText: TextView
 
+    private val bridgeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ShellBridgeProtocol.ACTION_BRIDGE_CHANGED) {
+                updateStatus()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ShellBridgeClient.init(this)
 
         val palette = ThemePalette.resolve(this)
 
@@ -79,7 +99,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(palette.textPrimary)
         })
         titleCol.addView(TextView(this).apply {
-            text = "100% Rootless Android 16 Shade for Display 2 • v2.0.0"
+            text = "100% Rootless Android 16 Shade for Display 2 • v2.0.1"
             textSize = 12f
             setTextColor(palette.textSecondary)
         })
@@ -155,10 +175,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val guide = TextView(this).apply {
-            text = "Rootless Setup (no root script needed):\n" +
+            text = "Rootless Setup (zero root script needed):\n" +
                 "1. Grant Overlay, Notification Access, and Modify Settings below.\n" +
-                "2. Optional: Enable Screenshot Capture Service for Upper / Bottom / Both screenshots & DND Access for 1-tap DND.\n" +
-                "3. Tap Start Bar — swipe down from the top of Display 2 anytime!"
+                "2. Optional: Enable Screenshot Capture Service (Upper / Bottom / Both) & DND Access.\n" +
+                "3. For direct Bottom Volume, Fan, Perf, 120Hz, Awake & Focus Lock: connect Shizuku (Wireless Debugging, no PC) OR run the 1-line ADB shell helper below."
             textSize = 12f
             setTextColor(palette.textSecondary)
             setPadding(ShadeUi.dp(this@MainActivity, 4f), 0, ShadeUi.dp(this@MainActivity, 4f), ShadeUi.dp(this@MainActivity, 8f))
@@ -215,21 +235,39 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(permRow2)
 
-        // Screenshot Accessibility Service button
-        root.addView(
-            makeButton(
-                "Enable Screenshot Capture Service (Upper / Bottom / Both)",
-                palette.tileInactiveBg,
-                palette.textPrimary
-            ) {
+        // Optional Row 3: Screenshot Service + Shizuku Rootless Bridge
+        val permRow3 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            weightSum = 2f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                val m = ShadeUi.dp(this@MainActivity, 4f)
+                setMargins(0, m, 0, m)
+            }
+        }
+        permRow3.addView(makeRowButton("Screenshot Service", palette.tileInactiveBg, palette.textPrimary, 6f) {
+            Toast.makeText(
+                this,
+                "Turn on 'RP Duo Sec Screenshot' in Accessibility Settings",
+                Toast.LENGTH_LONG
+            ).show()
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        })
+        permRow3.addView(makeRowButton("Connect Shizuku", palette.tileInactiveBg, palette.textPrimary, 0f) {
+            if (ShellBridgeClient.requestShizukuPermission()) {
+                Toast.makeText(this, "Requested Shizuku (uid=2000) bridge permission", Toast.LENGTH_SHORT).show()
+                window.decorView.postDelayed({ updateStatus() }, 400)
+            } else {
                 Toast.makeText(
                     this,
-                    "Turn on 'RP Duo Sec Screenshot' in Accessibility Settings",
+                    "Install & start Shizuku via Wireless Debugging (or use the 1-line ADB shell command below)",
                     Toast.LENGTH_LONG
                 ).show()
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
-        )
+        })
+        root.addView(permRow3)
 
         // Start / Test / Stop action row
         val controlsRow = LinearLayout(this).apply {
@@ -284,11 +322,10 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // Optional ADB tip for direct OEM hardware toggles
+        // Copyable 1-line Rootless ADB Shell Helper box (no Shizuku & no root required)
         root.addView(TextView(this).apply {
-            text = "Optional 1-time ADB command for direct Fan / Perf / Refresh Rate / Bottom Volume:\n" +
-                "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
-            textSize = 11f
+            text = "Rootless ADB Shell Helper (tap to copy — enables Bottom Volume, Fan, Perf, 120Hz, Awake, Focus Lock without root):\n$ADB_SHELL_CMD"
+            textSize = 10.5f
             setTextColor(palette.textSecondary)
             val p = ShadeUi.dp(this@MainActivity, 12f)
             setPadding(p, ShadeUi.dp(this@MainActivity, 8f), p, ShadeUi.dp(this@MainActivity, 8f))
@@ -302,6 +339,11 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
                 topMargin = ShadeUi.dp(this@MainActivity, 8f)
+            }
+            setOnClickListener {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm.setPrimaryClip(ClipData.newPlainText("RP Duo Rootless Shell Helper", ADB_SHELL_CMD))
+                Toast.makeText(this@MainActivity, "Copied rootless ADB shell command", Toast.LENGTH_SHORT).show()
             }
         })
 
@@ -352,8 +394,24 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(root)
         setContentView(scroll)
 
+        val filter = IntentFilter(ShellBridgeProtocol.ACTION_BRIDGE_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(bridgeReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(bridgeReceiver, filter)
+        }
+
         updateStatus()
         handleIncomingIntent(intent)
+    }
+
+    override fun onDestroy() {
+        try {
+            unregisterReceiver(bridgeReceiver)
+        } catch (_: Throwable) {
+        }
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -434,16 +492,16 @@ class MainActivity : AppCompatActivity() {
         val dndOk = getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
         val shotOk = SecScreenshotService.isConnected || SystemControls.isScreenshotServiceEnabled(this)
         val secureOk = SystemControls.hasWriteSecureSettings(this)
+        val shellBridgeStr = ShellBridgeClient.statusLabel()
         val svcStr = if (SecStatusBarService.isRunning) "RUNNING" else "STOPPED"
 
         statusText.text =
             "Overlay permission : ${if (overlayOk) "GRANTED" else "MISSING"}\n" +
             "Notification access: ${if (notifOk) "GRANTED" else "MISSING"}\n" +
             "Modify settings    : ${if (writeSettingsOk) "GRANTED" else "MISSING"}\n" +
-            "DND access         : ${if (dndOk) "GRANTED" else "Optional"}\n" +
-            "Screenshot service : ${if (shotOk) "ENABLED" else "Optional"}\n" +
-            "OEM secure toggles : ${if (secureOk) "GRANTED (direct)" else "Settings fallback"}\n" +
-            "Display 2 bar      : $svcStr\n" +
-            "Mode               : 100% Rootless • Display 2 (1280x960)"
+            "DND / Screenshot   : ${if (dndOk) "DND OK" else "DND Opt"} • ${if (shotOk) "Shot OK" else "Shot Opt"}\n" +
+            "Night / Saver perm : ${if (secureOk) "GRANTED" else "Optional (ADB)"}\n" +
+            "Shell bridge (2000): $shellBridgeStr\n" +
+            "Display 2 bar      : $svcStr • Display 2 (1280x960)"
     }
 }

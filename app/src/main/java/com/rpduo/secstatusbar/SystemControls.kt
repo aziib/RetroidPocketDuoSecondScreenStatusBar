@@ -8,8 +8,13 @@ import java.io.File
 
 /**
  * Pure rootless hardware & settings helper for Retroid Pocket Duo (Android 16).
- * Uses only official Android APIs (and optional one-time WRITE_SECURE_SETTINGS when granted).
- * Never requires `su`, a root script, or a background daemon.
+ *
+ * - Public Settings.System keys (Top Screen brightness, Auto-Rotate) work directly via WRITE_SETTINGS.
+ * - Bottom Screen brightness works directly via WindowManager.LayoutParams.screenBrightness on Display 2.
+ * - Night Light (Settings.Secure) and Battery Saver (Settings.Global) work directly via WRITE_SECURE_SETTINGS.
+ * - Retroid OEM Settings.System keys (Bottom Volume, Refresh Rate, Fan, Performance, Keep Screen On,
+ *   Focus Lock) are routed through our 100% rootless uid=2000 ShellBridgeClient (Shizuku or ADB shell
+ *   helper), because Android 16's SettingsProvider blocks non-public Settings.System writes from app UIDs.
  */
 object SystemControls {
     const val ACTION_OPEN_SHADE = "com.rpduo.secstatusbar.ACTION_OPEN_SHADE"
@@ -56,11 +61,25 @@ object SystemControls {
     }
 
     fun setAutoRotate(context: Context, enabled: Boolean): Boolean {
-        return tryPutSystemInt(context, Settings.System.ACCELEROMETER_ROTATION, if (enabled) 1 else 0)
+        return try {
+            Settings.System.putInt(
+                context.contentResolver,
+                Settings.System.ACCELEROMETER_ROTATION,
+                if (enabled) 1 else 0
+            )
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun setRefreshRate(context: Context, hz: Int): Boolean {
         val target = if (hz >= 120) 120f else 60f
+        val targetStr = if (hz >= 120) "120.0" else "60.0"
+        if (ShellBridgeClient.putSystemSetting("min_refresh_rate", targetStr) &&
+            ShellBridgeClient.putSystemSetting("peak_refresh_rate", targetStr)
+        ) {
+            return true
+        }
         return try {
             val a = Settings.System.putFloat(context.contentResolver, "min_refresh_rate", target)
             val b = Settings.System.putFloat(context.contentResolver, "peak_refresh_rate", target)
@@ -71,7 +90,7 @@ object SystemControls {
     }
 
     fun setFanMode(context: Context, mode: Int): Boolean {
-        val ok = tryPutSystemInt(context, "fan_mode", mode)
+        val ok = putOemSystemInt(context, "fan_mode", mode)
         if (ok) {
             try {
                 context.sendBroadcast(Intent("settings.notify.update.fan.ui.action"))
@@ -82,17 +101,17 @@ object SystemControls {
     }
 
     fun setPerformanceMode(context: Context, mode: Int): Boolean {
-        return tryPutSystemInt(context, "performance_mode", mode)
+        return putOemSystemInt(context, "performance_mode", mode)
     }
 
     fun setKeepScreenOn(context: Context, enabled: Boolean): Boolean {
-        return tryPutSystemInt(context, "keep_screen_on", if (enabled) 1 else 0)
+        return putOemSystemInt(context, "keep_screen_on", if (enabled) 1 else 0)
     }
 
     fun setFocusLock(context: Context, enabled: Boolean): Boolean {
         val v = if (enabled) 1 else 0
-        val ok1 = tryPutSystemInt(context, "screen_focus_lock", v)
-        val ok2 = tryPutSystemInt(context, "enable_system_key_focus_lock", v)
+        val ok1 = putOemSystemInt(context, "screen_focus_lock", v)
+        val ok2 = putOemSystemInt(context, "enable_system_key_focus_lock", v)
         return ok1 || ok2
     }
 
@@ -113,13 +132,14 @@ object SystemControls {
     }
 
     fun readSecondaryVolume(context: Context, maxVol: Int, isHeadphones: Boolean): Int {
-        val primaryKey = if (isHeadphones) "secondary_screen_volume_level_for_headphones" else "secondary_screen_volume_level"
-        val v = try {
-            Settings.System.getInt(context.contentResolver, primaryKey, -1)
-        } catch (_: Throwable) {
-            -1
+        if (isHeadphones) {
+            val hp = try {
+                Settings.System.getInt(context.contentResolver, "secondary_screen_volume_level_for_headphones", -1)
+            } catch (_: Throwable) {
+                -1
+            }
+            if (hp >= 0) return hp.coerceIn(0, maxVol)
         }
-        if (v >= 0) return v.coerceIn(0, maxVol)
         return try {
             Settings.System.getInt(context.contentResolver, "secondary_screen_volume_level", maxVol / 2)
                 .coerceIn(0, maxVol)
@@ -130,8 +150,13 @@ object SystemControls {
 
     fun setSecondaryVolume(context: Context, level: Int, maxVol: Int, isHeadphones: Boolean): Boolean {
         val clamped = level.coerceIn(0, maxVol)
-        val key = if (isHeadphones) "secondary_screen_volume_level_for_headphones" else "secondary_screen_volume_level"
-        return tryPutSystemInt(context, key, clamped)
+        val okMain = putOemSystemInt(context, "secondary_screen_volume_level", clamped)
+        val okHp = if (isHeadphones) {
+            putOemSystemInt(context, "secondary_screen_volume_level_for_headphones", clamped)
+        } else {
+            false
+        }
+        return okMain || okHp
     }
 
     fun hasWriteSecureSettings(context: Context): Boolean {
@@ -148,7 +173,10 @@ object SystemControls {
             enabled.contains("${context.packageName}/.SecScreenshotService")
     }
 
-    private fun tryPutSystemInt(context: Context, key: String, value: Int): Boolean {
+    private fun putOemSystemInt(context: Context, key: String, value: Int): Boolean {
+        if (ShellBridgeClient.putSystemSetting(key, value.toString())) {
+            return true
+        }
         return try {
             Settings.System.putInt(context.contentResolver, key, value)
         } catch (_: Throwable) {
