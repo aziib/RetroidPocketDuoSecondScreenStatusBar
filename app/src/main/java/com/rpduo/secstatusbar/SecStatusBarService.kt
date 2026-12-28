@@ -182,9 +182,9 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
     private var stateFanMode = 4
     private var statePerfMode = 0
     private var stateTriggerMode = 0 // 0 = Analog, 1 = Digital, 2 = Both
+    private var stateControllerStyle = 0 // 0 = Xbox, 1 = Retro, 2 = Disconnected
     private var stateAutoRotate = true
     private var stateDnd = false
-    private var stateSoundOn = true
     private var stateKeepAwake = false
     private var stateNightLight = false
     private var stateBatterySaver = false
@@ -1905,22 +1905,18 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     )
                 }
             },
-            CircledQsTileView(ctx, "sound", R.drawable.ic_volume_on, "Sound", "On", stateSoundOn, palette) { t ->
-                val am = getSystemService(AudioManager::class.java)
-                stateSoundOn = !stateSoundOn
-                try {
-                    am.adjustStreamVolume(
-                        AudioManager.STREAM_MUSIC,
-                        if (stateSoundOn) AudioManager.ADJUST_UNMUTE else AudioManager.ADJUST_MUTE,
-                        0
+            CircledQsTileView(ctx, "controller", R.drawable.ic_controller, "Controller", controllerShortLabel(stateControllerStyle), stateControllerStyle != 2, palette) { t ->
+                val nextMode = (stateControllerStyle + 1) % 3
+                if (SystemControls.setControllerStyle(this, nextMode)) {
+                    stateControllerStyle = nextMode
+                    t.updateState(
+                        isActive = stateControllerStyle != 2,
+                        newSubtitle = controllerShortLabel(stateControllerStyle)
                     )
-                } catch (_: Throwable) {
+                } else {
+                    animateShadeTo(open = false, velocityY = 0f)
+                    SystemControls.openHandheldSettings(this)
                 }
-                t.updateState(
-                    isActive = stateSoundOn,
-                    newSubtitle = if (stateSoundOn) "On" else "Muted",
-                    newIconRes = if (stateSoundOn) R.drawable.ic_volume_on else R.drawable.ic_volume_off
-                )
             },
 
             // === PAGE 2 (7 Circled Icons — Top Bar removed as requested) ===
@@ -2009,6 +2005,12 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
         else -> "Both"
     }
 
+    private fun controllerShortLabel(mode: Int): String = when (mode) {
+        0 -> "Xbox"
+        1 -> "Retro"
+        else -> "Disconnected"
+    }
+
     private fun isHeadphonesOutputActive(): Boolean {
         return try {
             val am = getSystemService(AudioManager::class.java)
@@ -2033,12 +2035,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
             val idx = (normalized * maxVol).roundToInt().coerceIn(0, maxVol)
             am.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0)
-            stateSoundOn = idx > 0
-            tilesById["sound"]?.updateState(
-                isActive = stateSoundOn,
-                newSubtitle = if (stateSoundOn) "On" else "Muted",
-                newIconRes = if (stateSoundOn) R.drawable.ic_volume_on else R.drawable.ic_volume_off
-            )
         } catch (_: Throwable) {
         }
     }
@@ -2112,6 +2108,11 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
             } catch (_: Throwable) {
                 0
             }
+            val controllerStyle = try {
+                Settings.System.getInt(contentResolver, "temp_abxy_layout_mode", 0)
+            } catch (_: Throwable) {
+                0
+            }
             val rot = try {
                 Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1) == 1
             } catch (_: Throwable) {
@@ -2121,11 +2122,6 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 Settings.Global.getInt(contentResolver, "zen_mode", 0) != 0
             } catch (_: Throwable) {
                 false
-            }
-            val soundOn = try {
-                !getSystemService(AudioManager::class.java).isStreamMute(AudioManager.STREAM_MUSIC)
-            } catch (_: Throwable) {
-                true
             }
             val awake = try {
                 Settings.System.getInt(contentResolver, "keep_screen_on", 0) == 1
@@ -2160,9 +2156,9 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                 stateFanMode = fan
                 statePerfMode = perf
                 stateTriggerMode = trigger
+                stateControllerStyle = controllerStyle
                 stateAutoRotate = rot
                 stateDnd = dnd
-                stateSoundOn = soundOn
                 stateKeepAwake = awake
                 stateNightLight = night
                 stateBatterySaver = saver
@@ -2195,10 +2191,9 @@ class SecStatusBarService : Service(), SecNotificationListener.Listener {
                     newSubtitle = if (stateAutoRotate) "Auto" else "Locked"
                 )
                 tilesById["dnd"]?.updateState(isActive = stateDnd, newSubtitle = if (stateDnd) "On" else "Off")
-                tilesById["sound"]?.updateState(
-                    isActive = stateSoundOn,
-                    newSubtitle = if (stateSoundOn) "On" else "Muted",
-                    newIconRes = if (stateSoundOn) R.drawable.ic_volume_on else R.drawable.ic_volume_off
+                tilesById["controller"]?.updateState(
+                    isActive = stateControllerStyle != 2,
+                    newSubtitle = controllerShortLabel(stateControllerStyle)
                 )
                 tilesById["awake"]?.updateState(isActive = stateKeepAwake, newSubtitle = if (stateKeepAwake) "On" else "Off")
                 tilesById["night"]?.updateState(isActive = stateNightLight, newSubtitle = if (stateNightLight) "On" else "Off")

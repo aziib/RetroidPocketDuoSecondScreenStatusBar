@@ -112,6 +112,22 @@ object SystemControls {
         return putOemSystemInt(context, "trigger_input_mode", mode.coerceIn(0, 2))
     }
 
+    /**
+     * Controller style on Retroid Pocket Duo:
+     * 0 = Xbox (temp_abxy_layout_mode=0, flip_button_layout=1, no_create_gamepad_button_layout=0)
+     * 1 = Retro (temp_abxy_layout_mode=1, flip_button_layout=0, no_create_gamepad_button_layout=0)
+     * 2 = Disconnected (temp_abxy_layout_mode=2, flip_button_layout=0, no_create_gamepad_button_layout=1)
+     */
+    fun setControllerStyle(context: Context, mode: Int): Boolean {
+        val m = mode.coerceIn(0, 2)
+        val flip = if (m == 0) 1 else 0
+        val noCreate = if (m == 2) 1 else 0
+        val ok1 = putOemSystemInt(context, "temp_abxy_layout_mode", m)
+        val ok2 = putOemSystemInt(context, "flip_button_layout", flip)
+        val ok3 = putOemSystemInt(context, "no_create_gamepad_button_layout", noCreate)
+        return ok1 && (ok2 || ok3)
+    }
+
     fun setKeepScreenOn(context: Context, enabled: Boolean): Boolean {
         return putOemSystemInt(context, "keep_screen_on", if (enabled) 1 else 0)
     }

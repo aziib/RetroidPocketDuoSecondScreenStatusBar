@@ -28,7 +28,7 @@
 
 Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single status bar and pull-down notification shade on the top display (`displayId = 0`). The bottom 4:3 screen (`displayId = 2`, `1280×960 @ 320dpi`) has a navigation bar, but **no status bar and no pull-down Quick Settings or Notifications shade**.
 
-**RP Duo Sec StatusBar v2.1.0** adds a native-feeling, 120fps, **100% rootless Android 16 Material You 4:3 Split Shade** directly on Display 2 — complete with dynamic Per-App Audio Volume sliders (`DUMP` + `DynamicsProcessing`), working reliably even over fullscreen immersive games and dual-screen apps (`PPSSPP Duo`, `melonDS`, `Eden Duo`, `Balatro`), with zero root scripts and zero tampering with Display 0 notifications.
+**RP Duo Sec StatusBar v2.1.1** adds a native-feeling, 120fps, **100% rootless Android 16 Material You 4:3 Split Shade** directly on Display 2 — complete with dynamic Per-App Audio Volume sliders (`DUMP` + `DynamicsProcessing`), working reliably even over fullscreen immersive games and dual-screen apps (`PPSSPP Duo`, `melonDS`, `Eden Duo`, `Balatro`), with zero root scripts and zero tampering with Display 0 notifications.
 
 ---
 
@@ -60,7 +60,7 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 - **Wi-Fi & Bluetooth In-Shade Mini Panels** — Tapping **Wi-Fi** or **Bluetooth** opens a sleek Material You mini panel right inside the bottom shade showing live connection/paired-device info, with 1-tap buttons to open Android's native Internet Panel / Bluetooth Settings directly on Display 2.
 - **Retroid-Style Rootless Screenshot Selector** — Tapping **Capture** lets you choose **Upper Screen** (`Display 0`), **Bottom Screen** (`Display 2`), or **Both Screens** (stitched vertically just like Retroid's native dual-screen screenshot) via a minimal on-demand `AccessibilityService.takeScreenshot()` — saved directly to `Pictures/Screenshots/`.
 - **2-Page Swipeable Circled Quick Settings** — Swipe left/right across 16 circled icons:
-  - **Page 1:** Wi-Fi (Mini Panel), Bluetooth (Mini Panel), Refresh Rate (`120Hz`/`60Hz`), Fan Mode (`Off`/`Quiet`/`Smart`/`Sport`), Performance Mode (`Std`/`Perf`/`High`), **Triggers** (L2/R2 Mode: `Analog`/`Digital`/`Both`), Do Not Disturb, Sound/Mute.
+  - **Page 1:** Wi-Fi (Mini Panel), Bluetooth (Mini Panel), Refresh Rate (`120Hz`/`60Hz`), Fan Mode (`Off`/`Quiet`/`Smart`/`Sport`), Performance Mode (`Std`/`Perf`/`High`), **Triggers** (L2/R2 Mode: `Analog`/`Digital`/`Both`), Do Not Disturb, **Controller** (`Xbox`/`Retro`/`Disconnected`).
   - **Page 2:** Keep Screen On, Night Light, Battery Saver, Airplane Mode (opens Airplane Settings on Display 2), Screen Focus Lock, Capture (Upper / Bottom / Both Selector), Auto-Rotate, Handheld Settings.
 - **Dedicated Upper-Right Media Player Card** — Positioned on the upper right above Notifications, displaying album cover art with a subtle tinted backdrop, song title, artist name, and **Previous / Play-Pause / Next** controls. Automatically hides when nothing is playing so Notifications slide up to fill the column.
 - **Dual-Panel Brightness & Dual-Screen Volume Sliders** — Iconic Android 16 capsule sliders stacked on the left column for independent **Top Screen** / **Bottom Screen** brightness (both 100% rootless!) and **Top Volume** (`STREAM_MUSIC`) / **Bottom Volume** (`secondary_screen_volume_level`).
@@ -80,7 +80,7 @@ Stock Android 16 SystemUI on the **Retroid Pocket Duo** only creates a single st
 
 ### 1. Download & Install the APK
 1. Download the latest signed APK from [**Releases**](https://github.com/aziib/RetroidPocketDuoSecondScreenStatusBar/releases/latest).
-2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v2.1.0.apk`).
+2. Install the APK on your Retroid Pocket Duo (or via ADB: `adb install -r RP-Duo-Sec-StatusBar-v2.1.1.apk`).
 
 ### 2. Rootless Setup (No Root Script!)
 1. Launch **RP Duo Sec StatusBar**.

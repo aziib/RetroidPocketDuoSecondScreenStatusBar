@@ -100,7 +100,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(palette.textPrimary)
         })
         titleCol.addView(TextView(this).apply {
-            text = "100% Rootless Android 16 Shade for Display 2 • v2.1.0"
+            text = "100% Rootless Android 16 Shade for Display 2 • v2.1.1"
             textSize = 12f
             setTextColor(palette.textSecondary)
         })
